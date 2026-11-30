@@ -73,6 +73,15 @@ const SONDAGE_FENETRE_S = 15 * 60; // 15 minutes
 function log(...a) { console.log(new Date().toLocaleString("fr-FR"), "-", ...a); }
 function dodo(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function alea(a, b) { return Math.floor(a + Math.random() * (b - a)); }
+// Garde-fou : si un envoi WhatsApp (ou une vérification de numéro) ne répond
+// jamais, on abandonne CE message au bout de `ms` et on passe au suivant, au
+// lieu de laisser toute la file se figer. C'est ce blocage qui gelait l'outbox.
+function avecDelai(promesse, ms, quoi) {
+  return Promise.race([
+    promesse,
+    new Promise((_, rej) => setTimeout(() => rej(new Error("delai depasse (" + quoi + ")")), ms)),
+  ]);
+}
 
 if (!CLE) {
   log("ERREUR : la clé CLE n'est pas renseignée dans le fichier .env — arrêt.");
@@ -100,7 +109,7 @@ client.on("authenticated", () => log("WhatsApp authentifié ✓"));
 client.on("auth_failure", (m) => log("Échec d'authentification :", m));
 
 client.on("ready", () => {
-  log("Robot connecté et prêt ✓  [VERSION 8 : diffusions + envois auto (relance/bonus/bienvenue/réabo) sans ouvrir WhatsApp]");
+  log("Robot connecté et prêt ✓  [VERSION 9 : delai de securite sur chaque envoi (plus de file figee)]");
   log(`Rappels clients : à ${HEURES.map((h) => h + "h").join(", ")} (heure de Lomé). Un client déjà relancé n'est pas renotifié.`);
   log(`Alertes équipe : vérifiées toutes les ${ALERTE_INTERVALLE_MIN} min.`);
   log(`Commandes (VALIDER/REJETER/REACTIVER/OUI) : lues toutes les ${Math.round(SONDAGE_MS / 1000)} s.`);
@@ -184,9 +193,9 @@ async function diffuserEquipe(broadcast) {
     if (!tel) continue;
     const chatId = `${tel}@c.us`;
     try {
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) { log(`✗ Équipe ${tel} pas sur WhatsApp — ignoré.`); continue; }
-      await client.sendMessage(chatId, broadcast.message);
+      await avecDelai(client.sendMessage(chatId, broadcast.message), 30000, "envoi");
       n++;
       log(`✓ Réabonnement annoncé à l'équipe (${tel})`);
     } catch (e) {
@@ -353,7 +362,7 @@ async function traiterMessage(msg) {
         try {
           const cid = `${data.initiator.telephone}@c.us`;
           const ok = await client.isRegisteredUser(cid).catch(() => true);
-          if (ok) await client.sendMessage(cid, data.initiator.message);
+          if (ok) await avecDelai(client.sendMessage(cid, data.initiator.message), 30000, "envoi");
         } catch (e) { log("Notif initiateur échouée :", e.message); }
       }
       await msg.reply(data.adminConfirm || "Fait.");
@@ -388,14 +397,14 @@ async function traiterMessage(msg) {
         if (tel) {
           try {
             const chatId = `${tel}@c.us`;
-            const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+            const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
             if (inscrit) {
               if (data.recuPdf) {
                 // Envoie le reçu PDF en pièce jointe, avec le message en légende.
                 const media = new MessageMedia("application/pdf", data.recuPdf, data.recuNom || "recu.pdf");
-                await client.sendMessage(chatId, media, { caption: data.clientMessage });
+                await avecDelai(client.sendMessage(chatId, media, { caption: data.clientMessage }), 45000, "envoi");
               } else {
-                await client.sendMessage(chatId, data.clientMessage);
+                await avecDelai(client.sendMessage(chatId, data.clientMessage), 30000, "envoi");
               }
               clientNotifie = true;
             }
@@ -489,12 +498,12 @@ async function envoyerRappels() {
     try {
       // On vérifie que le numéro est bien sur WhatsApp avant d'envoyer : évite
       // les erreurs et réduit les signaux « robot ».
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) {
         log(`✗ ${c.nom} (${c.telephone}) n'est pas sur WhatsApp — ignoré.`);
         continue;
       }
-      await client.sendMessage(chatId, c.message);
+      await avecDelai(client.sendMessage(chatId, c.message), 30000, "envoi");
       log(`✓ Envoyé à ${c.nom} (${c.telephone})`);
       // IMPORTANT : on marque « relancé » IMMÉDIATEMENT après l'envoi (un client
       // à la fois), avant même de passer au suivant. Ainsi, même si le robot est
@@ -553,7 +562,7 @@ async function envoyerDiffusions() {
       for (const c of clients) {
         const chatId = `${c.telephone}@c.us`;
         try {
-          const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+          const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
           if (!inscrit) {
             // Pas sur WhatsApp : on le marque quand même « envoyé » pour cette
             // campagne, sinon il serait renvoyé en boucle à chaque lot.
@@ -562,7 +571,7 @@ async function envoyerDiffusions() {
             await dodo(alea(DELAI_MIN, DELAI_MAX));
             continue;
           }
-          await client.sendMessage(chatId, c.message);
+          await avecDelai(client.sendMessage(chatId, c.message), 30000, "envoi");
           // Marquage immédiat (un par un) : si le robot est coupé juste après,
           // ce client ne recevra pas le message deux fois.
           try { await marquerDiffusion(data.diffusionId, [c.id]); nbMarques++; }
@@ -624,14 +633,14 @@ async function envoyerOutbox() {
       for (const m of messages) {
         const chatId = `${m.telephone}@c.us`;
         try {
-          const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+          const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
           if (!inscrit) {
             log(`✗ ${m.nom} (${m.telephone}) n'est pas sur WhatsApp — ignore.`);
             try { await marquerOutbox([m.id]); nbMarques++; } catch {}
             await dodo(alea(DELAI_MIN, DELAI_MAX));
             continue;
           }
-          await client.sendMessage(chatId, m.message);
+          await avecDelai(client.sendMessage(chatId, m.message), 30000, "envoi");
           try { await marquerOutbox([m.id]); nbMarques++; }
           catch (e) { log(`⚠ ${m.nom} : envoye mais marquage echoue (${e.message}).`); }
           log(`✓ Message envoye a ${m.nom} (${m.telephone})`);
@@ -683,9 +692,9 @@ async function envoyerAlertesEquipe() {
     for (const tel of dests) {
       const chatId = `${tel}@c.us`;
       try {
-        const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+        const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
         if (!inscrit) { log(`✗ Équipe ${tel} n'est pas sur WhatsApp — ignoré.`); continue; }
-        await client.sendMessage(chatId, ev.message);
+        await avecDelai(client.sendMessage(chatId, ev.message), 30000, "envoi");
         auMoinsUn = true;
         log(`✓ Alerte envoyée à l'équipe (${tel})`);
       } catch (e) {
@@ -733,9 +742,9 @@ async function envoyerValidations() {
   const marks = [];
   for (const ev of events) {
     try {
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) { log(`✗ Admin ${adminTel} pas sur WhatsApp.`); break; }
-      await client.sendMessage(chatId, ev.message);
+      await avecDelai(client.sendMessage(chatId, ev.message), 30000, "envoi");
       marks.push({ table: ev.table, id: ev.id });
       log(`✓ Dépense #${ev.code} envoyée à l'admin.`);
     } catch (e) {
