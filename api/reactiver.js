@@ -216,6 +216,123 @@ async function genererRecuBase64(payment) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// RÉACTIVATIONS PROGRAMMÉES — traitement par lot.
+// Appelé chaque jour à 4h (heure de Lomé = UTC) par pg_cron :
+//   GET /api/reactiver?cle=<RELANCE_CRON_SECRET>&job=programmees
+// Pour chaque réactivation arrivée à échéance (statut en_attente,
+// date_prevue <= aujourd'hui) : prolonge l'abonnement (+1 mois), enregistre le
+// paiement dans la caisse (daté du jour J), dépose le message de confirmation
+// dans la file d'envoi (le robot l'enverra au client), trace l'action et marque
+// la réactivation comme faite. Tout se passe côté serveur : la réactivation a
+// lieu même si le PC/robot est éteint le jour J.
+//   (Regroupé ici plutôt que dans un fichier dédié pour rester sous la limite
+//    de 12 fonctions serverless du plan Hobby de Vercel.)
+async function traiterProgrammees(res, today) {
+  const nowIso = new Date().toISOString();
+  try {
+    const dues = await lire(
+      `wifi_reactivations_programmees?statut=eq.en_attente&date_prevue=lte.${today}&select=*&order=date_prevue.asc`
+    );
+    const details = [];
+    let traites = 0;
+    for (const rp of dues) {
+      try {
+        // 1) Retrouve le client (par id, sinon par nom).
+        let clients = [];
+        if (rp.client_id) {
+          clients = await lire(`wifi_clients?id=eq.${encodeURIComponent(rp.client_id)}&select=id,nom,telephone,date_exp,access_code`);
+        }
+        if (clients.length === 0 && rp.client_nom) {
+          clients = await lire(`wifi_clients?nom=eq.${encodeURIComponent(rp.client_nom)}&select=id,nom,telephone,date_exp,access_code`);
+        }
+        const c = clients[0];
+        if (!c) {
+          await fetch(`${SUPABASE_URL}/rest/v1/wifi_reactivations_programmees?id=eq.${encodeURIComponent(rp.id)}`, {
+            method: "PATCH",
+            headers: sbHeaders({ Prefer: "return=minimal" }),
+            body: JSON.stringify({ statut: "echec", fait_at: nowIso }),
+          }).catch(() => {});
+          details.push({ id: rp.id, client: rp.client_nom, statut: "echec", raison: "client introuvable" });
+          continue;
+        }
+
+        const montant = Number(rp.montant) || 0;
+        const mode = rp.mode || "Cash";
+        const creePar = rp.cree_par || "Programmation";
+        const newExp = nouvelleEcheance(c.date_exp, today);
+
+        // 2) Paiement dans la caisse (daté du jour J). equipe_alertee=true :
+        //    action planifiée, pas d'alerte équipe surprise à 4h.
+        const payRes = await fetch(`${SUPABASE_URL}/rest/v1/wifi_payments`, {
+          method: "POST",
+          headers: sbHeaders({ Prefer: "return=representation" }),
+          body: JSON.stringify({
+            client_nom: c.nom, montant, mode, date: today,
+            new_expiration: newExp, note: "Réabonnement programmé",
+            encaisse_par: creePar, equipe_alertee: true,
+          }),
+        });
+        if (!payRes.ok) throw new Error(`paiement ${payRes.status} ${await payRes.text().catch(() => "")}`);
+        const payArr = await payRes.json().catch(() => []);
+        const paiementId = (Array.isArray(payArr) && payArr[0] && payArr[0].id) ? payArr[0].id : null;
+
+        // 3) Prolonge l'abonnement (pppoe-sync réactivera sur le serveur).
+        const cliRes = await fetch(`${SUPABASE_URL}/rest/v1/wifi_clients?id=eq.${encodeURIComponent(c.id)}`, {
+          method: "PATCH",
+          headers: sbHeaders({ Prefer: "return=minimal" }),
+          body: JSON.stringify({
+            date_exp: newExp, previous_date_exp: c.date_exp || null,
+            renewed_at: nowIso, renewed_by: creePar,
+          }),
+        });
+        if (!cliRes.ok) throw new Error(`maj client ${cliRes.status} ${await cliRes.text().catch(() => "")}`);
+
+        // 3bis) Résout une éventuelle demande de paiement en attente.
+        await fetch(`${SUPABASE_URL}/rest/v1/wifi_payment_requests?client_nom=eq.${encodeURIComponent(c.nom)}&status=eq.pending`, {
+          method: "PATCH", headers: sbHeaders({ Prefer: "return=minimal" }),
+          body: JSON.stringify({ status: "accepted" }),
+        }).catch(() => {});
+
+        // 4) Message de confirmation dans la file d'envoi (le robot l'enverra).
+        const tel = normalizePhone(c.telephone);
+        if (tel) {
+          await fetch(`${SUPABASE_URL}/rest/v1/wifi_outbox`, {
+            method: "POST", headers: sbHeaders({ Prefer: "return=minimal" }),
+            body: JSON.stringify({
+              telephone: tel, nom: c.nom, message: messageClient(c, newExp),
+              contexte: "reabo_programme", statut: "en_attente", cree_par: creePar,
+            }),
+          }).catch(() => {});
+        }
+
+        // 5) Journal d'activité.
+        await fetch(`${SUPABASE_URL}/rest/v1/wifi_activity_log`, {
+          method: "POST", headers: sbHeaders({ Prefer: "return=minimal" }),
+          body: JSON.stringify({
+            actor_nom: creePar, actor_role: "admin", action: "reactivation_programmee",
+            details: `Réactivation programmée de "${c.nom}" · ${montant} F (${mode}) · abonnement jusqu'au ${fmtDateFr(newExp)}`,
+          }),
+        }).catch(() => {});
+
+        // 6) Marque la réactivation comme faite.
+        await fetch(`${SUPABASE_URL}/rest/v1/wifi_reactivations_programmees?id=eq.${encodeURIComponent(rp.id)}`, {
+          method: "PATCH", headers: sbHeaders({ Prefer: "return=minimal" }),
+          body: JSON.stringify({ statut: "fait", fait_at: nowIso, paiement_id: paiementId }),
+        });
+
+        traites += 1;
+        details.push({ id: rp.id, client: c.nom, statut: "fait", newExpiration: newExp });
+      } catch (e) {
+        details.push({ id: rp.id, client: rp.client_nom, statut: "erreur", raison: String(e) });
+      }
+    }
+    res.status(200).json({ ok: true, total: dues.length, traites, details });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: String(e) });
+  }
+}
+
 export default async (req, res) => {
   const err = envError();
   if (err) { res.status(500).json({ ok: false, error: err }); return; }
@@ -225,6 +342,11 @@ export default async (req, res) => {
   if (!autorise) { res.status(401).json({ ok: false, error: "Non autorisé." }); return; }
 
   const today = todayStrUTC();
+
+  // Traitement par lot des réactivations programmées (pg_cron, 4h/jour).
+  if (req.query && req.query.job === "programmees") {
+    return traiterProgrammees(res, today);
+  }
 
   try {
     // ---------- POST : réactivation effective ----------
