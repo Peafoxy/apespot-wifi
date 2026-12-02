@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Depuis la fiche d'un client, un administrateur programme une réactivation à
 -- une date future (ex. le 05/12). Chaque jour à 4h (heure de Lomé = UTC), un
--- planificateur appelle /api/traiter-reactivations qui, pour chaque réactivation
+-- planificateur appelle /api/reactiver?job=programmees qui, pour chaque réactivation
 -- arrivée à échéance : prolonge l'abonnement (+1 mois), enregistre le paiement
 -- dans la caisse (daté du jour J), dépose le message de confirmation dans la
 -- file d'envoi (le robot l'envoie au client), puis marque la réactivation faite.
@@ -46,12 +46,14 @@ create extension if not exists pg_net;
 -- ⚠️ Remplacer <VOTRE-DOMAINE> et <RELANCE_CRON_SECRET> (même secret que la
 --    variable d'environnement Vercel RELANCE_CRON_SECRET).
 -- '0 4 * * *' = tous les jours à 4h UTC (= 4h à Lomé).
+-- NB : le traitement est intégré à /api/reactiver (paramètre job=programmees)
+--      pour rester sous la limite de 12 fonctions serverless du plan Hobby.
 select cron.schedule(
   'apespot-traiter-reactivations',
   '0 4 * * *',
   $$
   select net.http_get(
-    url := 'https://<VOTRE-DOMAINE>/api/traiter-reactivations?cle=<RELANCE_CRON_SECRET>'
+    url := 'https://<VOTRE-DOMAINE>/api/reactiver?cle=<RELANCE_CRON_SECRET>&job=programmees'
   );
   $$
 );
@@ -59,6 +61,6 @@ select cron.schedule(
 -- ---- Commandes utiles ------------------------------------------------------
 -- Voir les tâches planifiées :   select * from cron.job;
 -- Dernières exécutions :         select * from cron.job_run_details order by start_time desc limit 20;
--- Déclencher à la main :         select net.http_get(url := 'https://<VOTRE-DOMAINE>/api/traiter-reactivations?cle=<RELANCE_CRON_SECRET>');
+-- Déclencher à la main :         select net.http_get(url := 'https://<VOTRE-DOMAINE>/api/reactiver?cle=<RELANCE_CRON_SECRET>&job=programmees');
 -- Arrêter :                      select cron.unschedule('apespot-traiter-reactivations');
 -- ============================================================================
