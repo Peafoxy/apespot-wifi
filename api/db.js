@@ -29,7 +29,7 @@ const STAFF_ONLY_TABLES = new Set([
 // contient les PIN de connexion : un technicien qui pourrait la lire verrait
 // les codes des admins et se connecterait à leur place. On la réserve donc à
 // l'admin, quel que soit le sens de l'accès (lecture / écriture).
-const ADMIN_ONLY_TABLES = new Set(["wifi_users"]);
+const ADMIN_ONLY_TABLES = new Set(["wifi_users", "wifi_reactivations_programmees"]);
 
 // Cloisonnement des sessions "client" : une session client ne peut atteindre
 // QUE ses propres lignes, et seulement via les méthodes strictement

@@ -15,6 +15,7 @@ const { Client, LocalAuth, MessageMedia } = require("whatsapp-web.js");
 const qrcode = require("qrcode-terminal");
 const cron = require("node-cron");
 const fs = require("fs");
+const http = require("http");
 
 // Trouve un navigateur Chrome/Edge DÉJÀ installé sur le PC, pour éviter de
 // dépendre du téléchargement automatique de Chrome par le robot (qui échoue sur
@@ -70,9 +71,27 @@ const SONDAGE_MS = Math.max(5000, (parseInt(process.env.SONDAGE_SECONDES || "12"
 // On ne traite que les messages récents (évite de rejouer un vieux « OUI »).
 const SONDAGE_FENETRE_S = 15 * 60; // 15 minutes
 
-function log(...a) { console.log(new Date().toLocaleString("fr-FR"), "-", ...a); }
+// État du robot, lu par l'interface web locale (voir plus bas).
+const etatRobot = { connecte: false, qr: null, demarre: Date.now(), pret: null, envoyes: 0, derniereActivite: Date.now(), logs: [] };
+function log(...a) {
+  const ligne = a.map((x) => (typeof x === "string" ? x : String(x))).join(" ");
+  console.log(new Date().toLocaleString("fr-FR"), "-", ligne);
+  etatRobot.logs.push({ t: Date.now(), m: ligne });
+  if (etatRobot.logs.length > 80) etatRobot.logs.shift();
+  etatRobot.derniereActivite = Date.now();
+  if (/✓/.test(ligne) && /envoy/i.test(ligne)) etatRobot.envoyes++;
+}
 function dodo(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function alea(a, b) { return Math.floor(a + Math.random() * (b - a)); }
+// Garde-fou : si un envoi WhatsApp (ou une vérification de numéro) ne répond
+// jamais, on abandonne CE message au bout de `ms` et on passe au suivant, au
+// lieu de laisser toute la file se figer. C'est ce blocage qui gelait l'outbox.
+function avecDelai(promesse, ms, quoi) {
+  return Promise.race([
+    promesse,
+    new Promise((_, rej) => setTimeout(() => rej(new Error("delai depasse (" + quoi + ")")), ms)),
+  ]);
+}
 
 if (!CLE) {
   log("ERREUR : la clé CLE n'est pas renseignée dans le fichier .env — arrêt.");
@@ -90,8 +109,92 @@ const client = new Client({
   },
 });
 
+// =====================================================================
+// INTERFACE WEB LOCALE du robot (remplace l'affichage terminal).
+//   http://localhost:4300   -   code d'acces par defaut : "apespot"
+// Serveur http natif (aucune dependance ajoutee) ; le QR est dessine cote
+// navigateur. Modifiable via PORT_UI / CODE_UI dans le fichier .env.
+// =====================================================================
+const PORT_UI = parseInt(process.env.PORT_UI || "4300", 10);
+const CODE_UI = process.env.CODE_UI || "apespot";
+const PAGE_HTML = `<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot APESPOT</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root{--bg:#080C13;--card:#151E2B;--line:#26313F;--text:#EAF1F8;--dim:#93A3B5;--cyan:#3ED8C3;--green:#3FD684;--red:#F0555F;}
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:18px;max-width:580px;margin:0 auto;}
+  h1{font-size:19px;margin:0;}
+  .sub{color:var(--dim);font-size:12.5px;}
+  .title-row{display:flex;align-items:center;gap:12px;margin-bottom:16px;}
+  .brand{font-size:26px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px;}
+  .etat{display:flex;align-items:center;gap:12px;}
+  .dot{width:15px;height:15px;border-radius:50%;flex:0 0 auto;box-shadow:0 0 10px currentColor;}
+  .etat .txt{font-size:18px;font-weight:800;}
+  .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px;}
+  .tile .n{font-size:23px;font-weight:800;}
+  .tile .l{color:var(--dim);font-size:11.5px;margin-top:2px;}
+  #qr{display:inline-block;background:#fff;padding:12px;border-radius:12px;margin:10px 0 0;}
+  .logs{font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.55;max-height:280px;overflow:auto;margin-top:8px;}
+  .logs div{border-top:1px solid var(--line);padding:4px 2px;color:var(--dim);}
+  .logs .t{color:var(--cyan);}
+  .gate{text-align:center;}
+  input,button{font-size:15px;padding:11px 14px;border-radius:10px;}
+  input{background:#0f1722;color:var(--text);border:1px solid var(--line);width:55%;text-align:center;letter-spacing:2px;}
+  button{background:var(--cyan);color:#04100e;font-weight:800;border:none;cursor:pointer;}
+  b{font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--dim);}
+</style></head><body>
+<div class="title-row"><span class="brand">📡</span><div><h1>Robot APESPOT WI-FI</h1><div class="sub">Envois WhatsApp automatiques</div></div></div>
+<div id="app"><div class="card gate"><p>Entre le code d'acces :</p><input id="code" type="password" autocomplete="off"><br><br><button onclick="saveCode()">Entrer</button><p id="err" style="color:var(--red);font-size:13px;margin-top:10px"></p></div></div>
+<script>
+var CODE = localStorage.getItem('apespot-robot-code') || '';
+function saveCode(){ CODE = (document.getElementById('code').value||'').trim(); localStorage.setItem('apespot-robot-code', CODE); tick(); }
+function fmtDuree(ms){ if(!ms||ms<0) return '—'; var s=Math.floor(ms/1000); var h=Math.floor(s/3600); var m=Math.floor((s%3600)/60); return (h>0? h+'h ':'')+m+'min'; }
+function render(d){
+  var app=document.getElementById('app');
+  var col = d.connecte ? 'var(--green)' : 'var(--red)';
+  var txt = d.connecte ? 'Connecte' : 'Deconnecte';
+  var h='';
+  h += '<div class="card"><div class="etat"><span class="dot" style="color:'+col+';background:'+col+'"></span><span class="txt">'+txt+'</span></div></div>';
+  if(!d.connecte && d.qr){ h += '<div class="card" style="text-align:center"><b>Relier WhatsApp</b><div class="sub">WhatsApp &gt; Appareils connectes &gt; Lier un appareil</div><div id="qr"></div></div>'; }
+  h += '<div class="tiles"><div class="tile"><div class="n">'+(d.envoyes||0)+'</div><div class="l">Messages envoyes</div></div><div class="tile"><div class="n">'+fmtDuree(Date.now()-(d.demarre||Date.now()))+'</div><div class="l">En marche depuis</div></div></div>';
+  h += '<div class="card"><b>Activite recente</b><div class="logs" id="logs"></div></div>';
+  app.innerHTML=h;
+  var lg=document.getElementById('logs');
+  (d.logs||[]).slice().reverse().forEach(function(l){ var div=document.createElement('div'); var t=new Date(l.t).toLocaleTimeString('fr-FR'); div.innerHTML='<span class="t">'+t+'</span> '+String(l.m||'').replace(/&/g,'&amp;').replace(/</g,'&lt;'); lg.appendChild(div); });
+  if(!d.connecte && d.qr && window.QRCode){ var el=document.getElementById('qr'); el.innerHTML=''; new QRCode(el,{text:d.qr,width:210,height:210,correctLevel:QRCode.CorrectLevel.L}); }
+}
+function tick(){
+  if(!CODE) return;
+  fetch('/status?code='+encodeURIComponent(CODE)+'&_='+Date.now(),{cache:'no-store'}).then(function(r){
+    if(r.status===401){ localStorage.removeItem('apespot-robot-code'); CODE=''; document.getElementById('app').innerHTML='<div class="card gate"><p style="color:var(--red)">Code incorrect.</p><input id="code" type="password"><br><br><button onclick="saveCode()">Entrer</button></div>'; return null; }
+    return r.json();
+  }).then(function(d){ if(d&&d.ok) render(d); }).catch(function(){});
+}
+setInterval(tick, 2500); tick();
+</script></body></html>`;
+
+http.createServer(function (req, res) {
+  try {
+    const u = new URL(req.url, "http://localhost");
+    if (u.pathname === "/status") {
+      if (u.searchParams.get("code") !== CODE_UI) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end('{"ok":false}'); }
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ ok: true, connecte: etatRobot.connecte, qr: etatRobot.qr, envoyes: etatRobot.envoyes, demarre: etatRobot.demarre, pret: etatRobot.pret, derniereActivite: etatRobot.derniereActivite, logs: etatRobot.logs.slice(-45) }));
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(PAGE_HTML);
+  } catch (e) { try { res.writeHead(500); res.end("erreur"); } catch (_) {} }
+}).listen(PORT_UI, function () { log("Interface web : http://localhost:" + PORT_UI + "  (code : " + CODE_UI + ")"); });
+
 client.on("qr", (qr) => {
-  console.log("\n>>> Scanne ce QR code avec le WhatsApp du téléphone APESPOT :");
+  etatRobot.qr = qr;
+  console.log("\n>>> Scanne ce QR code (ou ouvre http://localhost:" + PORT_UI + ") :");
   console.log("    WhatsApp  >  Appareils connectés  >  Lier un appareil\n");
   qrcode.generate(qr, { small: true });
 });
@@ -100,7 +203,10 @@ client.on("authenticated", () => log("WhatsApp authentifié ✓"));
 client.on("auth_failure", (m) => log("Échec d'authentification :", m));
 
 client.on("ready", () => {
-  log("Robot connecté et prêt ✓  [VERSION 8 : diffusions + envois auto (relance/bonus/bienvenue/réabo) sans ouvrir WhatsApp]");
+  etatRobot.connecte = true;
+  etatRobot.qr = null;
+  etatRobot.pret = Date.now();
+  log("Robot connecté et prêt ✓  [VERSION 10 : interface web sur http://localhost:" + PORT_UI + "]");
   log(`Rappels clients : à ${HEURES.map((h) => h + "h").join(", ")} (heure de Lomé). Un client déjà relancé n'est pas renotifié.`);
   log(`Alertes équipe : vérifiées toutes les ${ALERTE_INTERVALLE_MIN} min.`);
   log(`Commandes (VALIDER/REJETER/REACTIVER/OUI) : lues toutes les ${Math.round(SONDAGE_MS / 1000)} s.`);
@@ -144,6 +250,7 @@ client.on("ready", () => {
 });
 
 client.on("disconnected", (raison) => {
+  etatRobot.connecte = false;
   log("Déconnecté de WhatsApp :", raison, "— tentative de reconnexion…");
   client.initialize().catch(() => {});
 });
@@ -184,9 +291,9 @@ async function diffuserEquipe(broadcast) {
     if (!tel) continue;
     const chatId = `${tel}@c.us`;
     try {
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) { log(`✗ Équipe ${tel} pas sur WhatsApp — ignoré.`); continue; }
-      await client.sendMessage(chatId, broadcast.message);
+      await avecDelai(client.sendMessage(chatId, broadcast.message), 30000, "envoi");
       n++;
       log(`✓ Réabonnement annoncé à l'équipe (${tel})`);
     } catch (e) {
@@ -353,7 +460,7 @@ async function traiterMessage(msg) {
         try {
           const cid = `${data.initiator.telephone}@c.us`;
           const ok = await client.isRegisteredUser(cid).catch(() => true);
-          if (ok) await client.sendMessage(cid, data.initiator.message);
+          if (ok) await avecDelai(client.sendMessage(cid, data.initiator.message), 30000, "envoi");
         } catch (e) { log("Notif initiateur échouée :", e.message); }
       }
       await msg.reply(data.adminConfirm || "Fait.");
@@ -388,14 +495,14 @@ async function traiterMessage(msg) {
         if (tel) {
           try {
             const chatId = `${tel}@c.us`;
-            const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+            const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
             if (inscrit) {
               if (data.recuPdf) {
                 // Envoie le reçu PDF en pièce jointe, avec le message en légende.
                 const media = new MessageMedia("application/pdf", data.recuPdf, data.recuNom || "recu.pdf");
-                await client.sendMessage(chatId, media, { caption: data.clientMessage });
+                await avecDelai(client.sendMessage(chatId, media, { caption: data.clientMessage }), 45000, "envoi");
               } else {
-                await client.sendMessage(chatId, data.clientMessage);
+                await avecDelai(client.sendMessage(chatId, data.clientMessage), 30000, "envoi");
               }
               clientNotifie = true;
             }
@@ -489,12 +596,12 @@ async function envoyerRappels() {
     try {
       // On vérifie que le numéro est bien sur WhatsApp avant d'envoyer : évite
       // les erreurs et réduit les signaux « robot ».
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) {
         log(`✗ ${c.nom} (${c.telephone}) n'est pas sur WhatsApp — ignoré.`);
         continue;
       }
-      await client.sendMessage(chatId, c.message);
+      await avecDelai(client.sendMessage(chatId, c.message), 30000, "envoi");
       log(`✓ Envoyé à ${c.nom} (${c.telephone})`);
       // IMPORTANT : on marque « relancé » IMMÉDIATEMENT après l'envoi (un client
       // à la fois), avant même de passer au suivant. Ainsi, même si le robot est
@@ -553,7 +660,7 @@ async function envoyerDiffusions() {
       for (const c of clients) {
         const chatId = `${c.telephone}@c.us`;
         try {
-          const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+          const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
           if (!inscrit) {
             // Pas sur WhatsApp : on le marque quand même « envoyé » pour cette
             // campagne, sinon il serait renvoyé en boucle à chaque lot.
@@ -562,7 +669,7 @@ async function envoyerDiffusions() {
             await dodo(alea(DELAI_MIN, DELAI_MAX));
             continue;
           }
-          await client.sendMessage(chatId, c.message);
+          await avecDelai(client.sendMessage(chatId, c.message), 30000, "envoi");
           // Marquage immédiat (un par un) : si le robot est coupé juste après,
           // ce client ne recevra pas le message deux fois.
           try { await marquerDiffusion(data.diffusionId, [c.id]); nbMarques++; }
@@ -624,14 +731,14 @@ async function envoyerOutbox() {
       for (const m of messages) {
         const chatId = `${m.telephone}@c.us`;
         try {
-          const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+          const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
           if (!inscrit) {
             log(`✗ ${m.nom} (${m.telephone}) n'est pas sur WhatsApp — ignore.`);
             try { await marquerOutbox([m.id]); nbMarques++; } catch {}
             await dodo(alea(DELAI_MIN, DELAI_MAX));
             continue;
           }
-          await client.sendMessage(chatId, m.message);
+          await avecDelai(client.sendMessage(chatId, m.message), 30000, "envoi");
           try { await marquerOutbox([m.id]); nbMarques++; }
           catch (e) { log(`⚠ ${m.nom} : envoye mais marquage echoue (${e.message}).`); }
           log(`✓ Message envoye a ${m.nom} (${m.telephone})`);
@@ -683,9 +790,9 @@ async function envoyerAlertesEquipe() {
     for (const tel of dests) {
       const chatId = `${tel}@c.us`;
       try {
-        const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+        const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
         if (!inscrit) { log(`✗ Équipe ${tel} n'est pas sur WhatsApp — ignoré.`); continue; }
-        await client.sendMessage(chatId, ev.message);
+        await avecDelai(client.sendMessage(chatId, ev.message), 30000, "envoi");
         auMoinsUn = true;
         log(`✓ Alerte envoyée à l'équipe (${tel})`);
       } catch (e) {
@@ -733,9 +840,9 @@ async function envoyerValidations() {
   const marks = [];
   for (const ev of events) {
     try {
-      const inscrit = await client.isRegisteredUser(chatId).catch(() => true);
+      const inscrit = await avecDelai(client.isRegisteredUser(chatId), 20000, "verif").catch(() => true);
       if (!inscrit) { log(`✗ Admin ${adminTel} pas sur WhatsApp.`); break; }
-      await client.sendMessage(chatId, ev.message);
+      await avecDelai(client.sendMessage(chatId, ev.message), 30000, "envoi");
       marks.push({ table: ev.table, id: ev.id });
       log(`✓ Dépense #${ev.code} envoyée à l'admin.`);
     } catch (e) {

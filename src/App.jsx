@@ -4200,6 +4200,79 @@ export default function AlerteClientWifi() {
     } catch (e) { console.error(e); }
   }, []);
   useEffect(() => { if (tab === "bilan") fetchBonuses(); }, [tab, fetchBonuses]);
+
+  // ---- Réactivations programmées (réabonnement automatique à une date future) ----
+  const [reactsProg, setReactsProg] = useState([]);
+  const [reactProgModal, setReactProgModal] = useState(null);
+  const fetchReactsProg = useCallback(async () => {
+    if (!SUPABASE_CONFIGURED) { setReactsProg([]); return; }
+    try {
+      const data = await sbFetch("wifi_reactivations_programmees?statut=eq.en_attente&select=*&order=date_prevue.asc");
+      setReactsProg((data || []).map((r) => ({ id: r.id, clientId: r.client_id, clientNom: r.client_nom, telephone: r.telephone, datePrevue: r.date_prevue, montant: r.montant, mode: r.mode, creePar: r.cree_par })));
+    } catch (e) { console.error(e); }
+  }, []);
+  useEffect(() => { if (authUser?.role === "admin") fetchReactsProg(); }, [authUser, fetchReactsProg]);
+  // Réactivation programmée EN ATTENTE pour un client donné (ou null).
+  const clientScheduledReact = (client) => (client && reactsProg.find((r) => r.clientId === client.id || (r.clientNom || "").trim().toLowerCase() === (client.nom || "").trim().toLowerCase())) || null;
+  // Ouvre le formulaire de programmation, pré-rempli avec le dernier paiement du client.
+  const openReactProg = (client) => {
+    const nomKey = (client.nom || "").trim().toLowerCase();
+    const last = payments
+      .filter((p) => (p.clientNom || "").trim().toLowerCase() === nomKey)
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0];
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const demain = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const def = client.dateExp && client.dateExp > todayStr ? client.dateExp : demain;
+    setReactProgModal({
+      clientId: client.id,
+      clientNom: client.nom,
+      telephone: client.telephone || "",
+      datePrevue: def,
+      montant: last ? String(last.montant) : "",
+      mode: last ? (last.mode || "Cash") : "Cash",
+    });
+  };
+  const saveReactProg = async () => {
+    const m = reactProgModal;
+    if (!m) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (!m.datePrevue || m.datePrevue <= todayStr) { showToast("Choisis une date future (après aujourd'hui)."); return; }
+    const montant = Number(m.montant);
+    if (!montant || montant <= 0) { showToast("Indique un montant valide."); return; }
+    try {
+      const ins = await sbFetch("wifi_reactivations_programmees", {
+        method: "POST",
+        body: JSON.stringify({
+          client_id: m.clientId,
+          client_nom: m.clientNom,
+          telephone: m.telephone || null,
+          date_prevue: m.datePrevue,
+          montant,
+          mode: m.mode || "Cash",
+          statut: "en_attente",
+          cree_par: authUser?.nom || null,
+        }),
+      });
+      const row = Array.isArray(ins) ? ins[0] : ins;
+      if (row && row.id) {
+        setReactsProg((rs) => [...rs, { id: row.id, clientId: m.clientId, clientNom: m.clientNom, telephone: m.telephone, datePrevue: m.datePrevue, montant, mode: m.mode || "Cash", creePar: authUser?.nom || null }]);
+      } else {
+        fetchReactsProg();
+      }
+      logActivity("schedule_reactivation", `Réactivation programmée de "${m.clientNom}" le ${fmtDate(m.datePrevue)} · ${montant} F (${m.mode})`);
+      showToast(`Réactivation de "${m.clientNom}" programmée le ${fmtDate(m.datePrevue)}.`);
+      setReactProgModal(null);
+    } catch (e) { console.error(e); showToast("Erreur d'enregistrement."); }
+  };
+  const cancelReactProg = async (id, clientNom) => {
+    if (!window.confirm(`Annuler la réactivation programmée de "${clientNom}" ?`)) return;
+    try {
+      await sbFetch(`wifi_reactivations_programmees?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+      setReactsProg((rs) => rs.filter((r) => r.id !== id));
+      logActivity("cancel_scheduled_reactivation", `Réactivation programmée de "${clientNom}" annulée`);
+      showToast("Réactivation programmée annulée.");
+    } catch (e) { console.error(e); showToast("Erreur d'annulation."); }
+  };
   const normServ = (s) => String(s || "").toUpperCase().replace(/SERVEUR/g, "").replace(/[^A-Z0-9]/g, "");
   const diffusionCount = useMemo(() => {
     const hasPhone = (c) => String(c.telephone || "").replace(/\D/g, "").length >= 8;
@@ -8798,6 +8871,16 @@ export default function AlerteClientWifi() {
           <div className="modal row-actions-modal">
             <h2>{rowActionsClient.nom}</h2>
             <div className="row-actions-sub">{rowActionsClient.offre || "Sans offre"} · Expire le {fmtDate(rowActionsClient.dateExp)}</div>
+            {(() => {
+              const rp = clientScheduledReact(rowActionsClient);
+              if (!rp) return null;
+              return (
+                <div style={{ background: "rgba(62,216,195,0.12)", border: "1px solid rgba(62,216,195,0.45)", borderRadius: 10, padding: "8px 12px", margin: "10px 0 2px", fontSize: 12.5, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span>📅 Réactivation programmée le <b>{fmtDate(rp.datePrevue)}</b> · {fmtFCFA(rp.montant)} ({rp.mode})</span>
+                  <button onClick={() => cancelReactProg(rp.id, rowActionsClient.nom)} style={{ marginLeft: "auto", background: "transparent", border: "1px solid #e4572e", color: "#e4572e", borderRadius: 8, padding: "3px 10px", fontSize: 12, cursor: "pointer" }}>Annuler</button>
+                </div>
+              );
+            })()}
             <div className="row-actions-history">
               {(() => {
                 const nom = rowActionsClient.nom.trim().toLowerCase();
@@ -8864,6 +8947,12 @@ export default function AlerteClientWifi() {
                 Réabonné
               </button>
 
+              {authUser?.role === "admin" && !clientScheduledReact(rowActionsClient) && (
+                <button className="row-action-btn" onClick={() => { const c = rowActionsClient; setRowActionsClient(null); openReactProg(c); }}>
+                  📅 Programmer une réactivation
+                </button>
+              )}
+
               <button className="row-action-btn" onClick={() => requestCaptureClientLocationDirect(rowActionsClient)}>
                 📍 {rowActionsClient.latitude != null ? "Mettre à jour la position" : "Enregistrer la position du client"}
               </button>
@@ -8915,6 +9004,47 @@ export default function AlerteClientWifi() {
               </button>
             </div>
             <button className="btn-cancel" style={{ width: "100%", marginTop: 14 }} onClick={() => { setRowActionsClient(null); setBonusStep(null); setBonusAmount(""); }}>Fermer</button>
+          </div>
+        </div>
+      )}
+
+      {/* ---- Programmer une réactivation (réabonnement automatique à une date future) ---- */}
+      {reactProgModal && (
+        <div className="overlay show" onClick={(e) => e.target.classList.contains("overlay") && setReactProgModal(null)}>
+          <div className="modal">
+            <h2>📅 Programmer une réactivation</h2>
+            <div style={{ fontSize: 13, color: "var(--text-faint)", marginBottom: 14, lineHeight: 1.5 }}>
+              <b>{reactProgModal.clientNom}</b> sera réactivé <b>automatiquement</b> à la date choisie (vers 4h du matin) : abonnement prolongé d'1 mois, montant enregistré dans la caisse ce jour-là, et message de confirmation envoyé au client sur WhatsApp.
+            </div>
+            <div className="field">
+              <label>Date de réactivation</label>
+              <input
+                type="date"
+                value={reactProgModal.datePrevue}
+                min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                onChange={(e) => setReactProgModal({ ...reactProgModal, datePrevue: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Montant (FCFA)</label>
+              <input
+                type="number" min="0" step="1" placeholder="Ex: 10000"
+                value={reactProgModal.montant}
+                onChange={(e) => setReactProgModal({ ...reactProgModal, montant: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Mode de paiement</label>
+              <select value={reactProgModal.mode} onChange={(e) => setReactProgModal({ ...reactProgModal, mode: e.target.value })}>
+                <option value="Cash">Cash</option>
+                <option value="Mix by Yas">Mix by Yas</option>
+                <option value="Flooz">Flooz</option>
+              </select>
+            </div>
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+              <button className="btn-cancel" style={{ flex: 1 }} onClick={() => setReactProgModal(null)}>Annuler</button>
+              <button className="btn-add" style={{ flex: 1 }} onClick={saveReactProg}>Programmer</button>
+            </div>
           </div>
         </div>
       )}
