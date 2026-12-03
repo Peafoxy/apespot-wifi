@@ -154,7 +154,7 @@ const PAGE_HTML = `<!doctype html>
 <script>
 var CODE = localStorage.getItem('apespot-robot-code') || '';
 function saveCode(){ CODE = (document.getElementById('code').value||'').trim(); localStorage.setItem('apespot-robot-code', CODE); tick(); }
-function fmtDuree(ms){ if(!ms||ms<0) return '—'; var s=Math.floor(ms/1000); var h=Math.floor(s/3600); var m=Math.floor((s%3600)/60); return (h>0? h+'h ':'')+m+'min'; }
+function fmtDuree(ms){ if(!ms||ms<0) return '—'; var s=Math.floor(ms/1000); var j=Math.floor(s/86400); var h=Math.floor((s%86400)/3600); var m=Math.floor((s%3600)/60); var out=''; if(j>0) out+=j+'j '; if(j>0||h>0) out+=h+'h '; out+=m+'min'; return out; }
 function render(d){
   var app=document.getElementById('app');
   var col = d.connecte ? 'var(--green)' : 'var(--red)';
