@@ -738,10 +738,16 @@ async function envoyerOutbox() {
             await dodo(alea(DELAI_MIN, DELAI_MAX));
             continue;
           }
-          await avecDelai(client.sendMessage(chatId, m.message), 30000, "envoi");
+          if (m.pdf) {
+            // Reçu PDF à joindre (réabonnement), avec le message en légende.
+            const media = new MessageMedia("application/pdf", m.pdf, m.pdfNom || "recu.pdf");
+            await avecDelai(client.sendMessage(chatId, media, { caption: m.message }), 45000, "envoi");
+          } else {
+            await avecDelai(client.sendMessage(chatId, m.message), 30000, "envoi");
+          }
           try { await marquerOutbox([m.id]); nbMarques++; }
           catch (e) { log(`⚠ ${m.nom} : envoye mais marquage echoue (${e.message}).`); }
-          log(`✓ Message envoye a ${m.nom} (${m.telephone})`);
+          log(`✓ Message${m.pdf ? " + reçu PDF" : ""} envoye a ${m.nom} (${m.telephone})`);
         } catch (e) {
           log(`✗ Outbox echec pour ${m.nom} (${m.telephone}) :`, e.message);
         }

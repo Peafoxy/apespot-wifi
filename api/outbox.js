@@ -67,7 +67,7 @@ export default async (req, res) => {
 
   // -------- GET : messages en attente --------
   const r = await fetch(
-    `${SUPABASE_URL}/rest/v1/wifi_outbox?statut=eq.en_attente&select=id,telephone,nom,message&order=created_at.asc&limit=${LOT}`,
+    `${SUPABASE_URL}/rest/v1/wifi_outbox?statut=eq.en_attente&select=id,telephone,nom,message,pdf_base64,pdf_nom&order=created_at.asc&limit=${LOT}`,
     { headers: sbHeaders() }
   );
   if (!r.ok) {
@@ -80,7 +80,11 @@ export default async (req, res) => {
   for (const m of rows) {
     const tel = normalizePhone(m.telephone);
     if (!tel || !m.message) continue;
-    messages.push({ id: m.id, telephone: tel, nom: m.nom || "", message: m.message });
+    messages.push({
+      id: m.id, telephone: tel, nom: m.nom || "", message: m.message,
+      // Reçu PDF éventuel à joindre (réabonnement) : base64 + nom de fichier.
+      pdf: m.pdf_base64 || null, pdfNom: m.pdf_nom || "recu.pdf",
+    });
   }
   res.status(200).json({ ok: true, total: messages.length, messages });
 };
