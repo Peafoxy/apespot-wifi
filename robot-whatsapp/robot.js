@@ -147,6 +147,7 @@ const PAGE_HTML = `<!doctype html>
   input,button{font-size:15px;padding:11px 14px;border-radius:10px;}
   input{background:#0f1722;color:var(--text);border:1px solid var(--line);width:55%;text-align:center;letter-spacing:2px;}
   button{background:var(--cyan);color:#04100e;font-weight:800;border:none;cursor:pointer;}
+  button.stop{margin-left:auto;background:var(--red);color:#fff;padding:8px 14px;font-size:13.5px;}
   b{font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--dim);}
 </style></head><body>
 <div class="title-row"><span class="brand">📡</span><div><h1>Robot APESPOT WI-FI</h1><div class="sub">Envois WhatsApp automatiques</div></div></div>
@@ -160,7 +161,7 @@ function render(d){
   var col = d.connecte ? 'var(--green)' : 'var(--red)';
   var txt = d.connecte ? 'Connecte' : 'Deconnecte';
   var h='';
-  h += '<div class="card"><div class="etat"><span class="dot" style="color:'+col+';background:'+col+'"></span><span class="txt">'+txt+'</span></div></div>';
+  h += '<div class="card"><div class="etat"><span class="dot" style="color:'+col+';background:'+col+'"></span><span class="txt">'+txt+'</span><button class="stop" onclick="arreter()">⏻ Arreter</button></div></div>';
   if(!d.connecte && d.qr){ h += '<div class="card" style="text-align:center"><b>Relier WhatsApp</b><div class="sub">WhatsApp &gt; Appareils connectes &gt; Lier un appareil</div><div id="qr"></div></div>'; }
   h += '<div class="tiles"><div class="tile"><div class="n">'+(d.envoyes||0)+'</div><div class="l">Messages envoyes</div></div><div class="tile"><div class="n">'+fmtDuree(Date.now()-(d.demarre||Date.now()))+'</div><div class="l">En marche depuis</div></div></div>';
   h += '<div class="card"><b>Activite recente</b><div class="logs" id="logs"></div></div>';
@@ -169,6 +170,12 @@ function render(d){
   (d.logs||[]).slice().reverse().forEach(function(l){ var div=document.createElement('div'); var t=new Date(l.t).toLocaleTimeString('fr-FR'); div.innerHTML='<span class="t">'+t+'</span> '+String(l.m||'').replace(/&/g,'&amp;').replace(/</g,'&lt;'); lg.appendChild(div); });
   if(!d.connecte && d.qr && window.QRCode){ var el=document.getElementById('qr'); el.innerHTML=''; new QRCode(el,{text:d.qr,width:210,height:210,correctLevel:QRCode.CorrectLevel.L}); }
 }
+function arreter(){
+  if(!confirm('Arreter le robot ?\\n\\nIl ne repondra plus et n enverra plus de messages tant que tu ne le relances pas (double-clic sur lancer-robot.vbs).')) return;
+  try{ clearInterval(POLL); }catch(e){}
+  fetch('/arreter?code='+encodeURIComponent(CODE)).catch(function(){});
+  document.getElementById('app').innerHTML='<div class="card" style="text-align:center;padding:26px"><p style="font-size:18px;font-weight:800;margin:0 0 6px">🛑 Robot arrete</p><p class="sub">Pour le redemarrer, double-clique sur <span style="color:var(--cyan);font-weight:700">lancer-robot.vbs</span>.</p></div>';
+}
 function tick(){
   if(!CODE) return;
   fetch('/status?code='+encodeURIComponent(CODE)+'&_='+Date.now(),{cache:'no-store'}).then(function(r){
@@ -176,7 +183,7 @@ function tick(){
     return r.json();
   }).then(function(d){ if(d&&d.ok) render(d); }).catch(function(){});
 }
-setInterval(tick, 2500); tick();
+var POLL=setInterval(tick, 2500); tick();
 </script></body></html>`;
 
 http.createServer(function (req, res) {
@@ -186,6 +193,23 @@ http.createServer(function (req, res) {
       if (u.searchParams.get("code") !== CODE_UI) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end('{"ok":false}'); }
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       return res.end(JSON.stringify({ ok: true, connecte: etatRobot.connecte, qr: etatRobot.qr, envoyes: etatRobot.envoyes, demarre: etatRobot.demarre, pret: etatRobot.pret, derniereActivite: etatRobot.derniereActivite, logs: etatRobot.logs.slice(-45) }));
+    }
+    if (u.pathname === "/arreter") {
+      if (u.searchParams.get("code") !== CODE_UI) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end('{"ok":false}'); }
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end('{"ok":true}');
+      log("Arrêt du robot demandé depuis l'interface web.");
+      // Arrêt DÉFINITIF : on tue d'abord la fenêtre/boucle parente (cmd) pour que
+      // le robot ne redémarre pas tout seul, puis on quitte le processus node.
+      setTimeout(function () {
+        if (process.platform === "win32" && process.ppid) {
+          try { require("child_process").exec("taskkill /F /PID " + process.ppid, function () { process.exit(0); }); } catch (e) { process.exit(0); }
+          setTimeout(function () { process.exit(0); }, 3000); // filet de sécurité
+        } else {
+          process.exit(0);
+        }
+      }, 400);
+      return;
     }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(PAGE_HTML);
