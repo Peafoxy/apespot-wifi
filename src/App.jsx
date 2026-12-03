@@ -589,7 +589,7 @@ function receiptFileName(payment) {
   return `Recu-${nom}${d}.pdf`;
 }
 
-async function generateReceiptPDF(payment) {
+async function buildReceiptDoc(payment) {
   // jsPDF chargé seulement au moment de générer un reçu (allège le
   // demarrage de l'app, surtout sur mobile).
   const { default: jsPDF } = await import("jspdf");
@@ -664,7 +664,19 @@ async function generateReceiptPDF(payment) {
   doc.setFont("helvetica", "italic");
   doc.text("Merci de votre confiance — APESPOT WI-FI", pageWidth / 2, tableBottom + 12, { align: "center" });
 
-  return doc.output("blob");
+  return doc;
+}
+
+async function generateReceiptPDF(payment) {
+  return (await buildReceiptDoc(payment)).output("blob");
+}
+// Reçu PDF en base64 (sans le préfixe « data:… ,») pour l'envoi via le robot
+// (file d'attente outbox) : le reçu est joint au message WhatsApp du client,
+// exactement comme pour une réactivation pilotée par WhatsApp.
+async function generateReceiptBase64(payment) {
+  const uri = (await buildReceiptDoc(payment)).output("datauristring");
+  const i = uri.indexOf(",");
+  return i >= 0 ? uri.slice(i + 1) : uri;
 }
 
 // Bilan comptable mensuel en PDF réel (jsPDF), au lieu de window.print() dont
@@ -4904,14 +4916,17 @@ export default function AlerteClientWifi() {
   // l'app n'ouvre plus WhatsApp sur le téléphone/PC — le robot l'envoie tout seul.
   // Renvoie { ok, robotOnline, outboxId, phone, message } pour que l'appelant
   // puisse proposer un envoi manuel si le robot est injoignable.
-  const envoyerViaRobot = async ({ telephone, nom, message, contexte }) => {
+  const envoyerViaRobot = async ({ telephone, nom, message, contexte, pdfBase64, pdfNom }) => {
     const phone = normalizePhone(telephone);
     if (!phone) { showToast("Aucun numéro WhatsApp — message non envoyé."); return { ok: false }; }
     if (!SUPABASE_CONFIGURED) { showToast("Mode démo : le robot enverrait ce message."); return { ok: false }; }
     try {
+      const corps = { telephone: phone, nom: nom || null, message, contexte: contexte || null, cree_par: authUser?.nom || null };
+      // Reçu PDF à joindre (réabonnement) : le robot l'envoie en pièce jointe.
+      if (pdfBase64) { corps.pdf_base64 = pdfBase64; corps.pdf_nom = pdfNom || "recu.pdf"; }
       const inserted = await sbFetch("wifi_outbox", {
         method: "POST",
-        body: JSON.stringify({ telephone: phone, nom: nom || null, message, contexte: contexte || null, cree_par: authUser?.nom || null }),
+        body: JSON.stringify(corps),
       });
       const outboxId = inserted && inserted[0] && inserted[0].id;
       const robotOnline = await verifierRobotEnLigne();
@@ -4934,7 +4949,7 @@ export default function AlerteClientWifi() {
     const m = confirmWaModal;
     setConfirmWaModal(null);
     if (!m) return;
-    const res = await envoyerViaRobot({ telephone: m.telephone, nom: m.nom, message: m.message, contexte: m.contexte });
+    const res = await envoyerViaRobot({ telephone: m.telephone, nom: m.nom, message: m.message, contexte: m.contexte, pdfBase64: m.pdfBase64, pdfNom: m.pdfNom });
     if (res.ok) {
       if (m.onAfter) m.onAfter();
       if (res.robotOnline) {
@@ -5233,9 +5248,16 @@ export default function AlerteClientWifi() {
           setPaymentModal((pm) => (pm ? { ...pm, _prolonged: true } : pm));
           if (_fromRenewal) setRowActionsClient((rc) => (rc && rc.id === c.id ? updated : rc));
           showToast(_fromRenewal ? `"${c.nom}" réabonné · échéance ${fmtDate(newExpiration)}.` : "Paiement enregistré · abonnement WiFi prolongé.");
-          // Proposer de prévenir le client (confirmation avant envoi).
+          // Proposer de prévenir le client (confirmation avant envoi). On joint
+          // le reçu PDF, comme pour une réactivation pilotée par WhatsApp.
           if (normalizePhone(c.telephone)) {
-            demanderEnvoiWhatsApp({ titre: `Prévenir ${c.nom} du réabonnement ?`, nom: c.nom, telephone: c.telephone, message: buildRenewMessage(c, newExpiration), contexte: "reabo" });
+            let pdfBase64 = null, pdfNom = null;
+            try {
+              const recuPayment = { clientNom: payload.clientNom, montant: payload.montant, mode: payload.mode, date: payload.date, newExpiration, note: payload.note, id: created?.id };
+              pdfBase64 = await generateReceiptBase64(recuPayment);
+              pdfNom = receiptFileName(recuPayment);
+            } catch (e) { console.error("Reçu PDF non généré :", e); }
+            demanderEnvoiWhatsApp({ titre: `Prévenir ${c.nom} du réabonnement ?`, nom: c.nom, telephone: c.telephone, message: buildRenewMessage(c, newExpiration), contexte: "reabo", pdfBase64, pdfNom });
           }
         } else {
           showToast("Paiement enregistré · client introuvable dans la liste WiFi.");

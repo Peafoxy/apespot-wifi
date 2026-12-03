@@ -294,14 +294,21 @@ async function traiterProgrammees(res, today) {
           body: JSON.stringify({ status: "accepted" }),
         }).catch(() => {});
 
-        // 4) Message de confirmation dans la file d'envoi (le robot l'enverra).
+        // 4) Message de confirmation dans la file d'envoi (le robot l'enverra),
+        //    avec le reçu PDF en pièce jointe (comme une réactivation WhatsApp).
         const tel = normalizePhone(c.telephone);
         if (tel) {
+          const recuPdf = await genererRecuBase64({
+            clientNom: c.nom, montant, mode, date: today,
+            newExpiration: newExp, note: "Réabonnement programmé", id: paiementId,
+          }).catch(() => null);
+          const recuNom = `Recu-${(c.nom || "client").replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\s+/g, "-")}-${today}.pdf`;
           await fetch(`${SUPABASE_URL}/rest/v1/wifi_outbox`, {
             method: "POST", headers: sbHeaders({ Prefer: "return=minimal" }),
             body: JSON.stringify({
               telephone: tel, nom: c.nom, message: messageClient(c, newExp),
               contexte: "reabo_programme", statut: "en_attente", cree_par: creePar,
+              ...(recuPdf ? { pdf_base64: recuPdf, pdf_nom: recuNom } : {}),
             }),
           }).catch(() => {});
         }
