@@ -108,12 +108,12 @@ const client = new Client({
   // attend -> blocage « Waiting failed: 30000ms » et aucun QR généré.
   // On fige une version de WhatsApp Web qui fonctionne encore pour générer le QR.
   // (Version modifiable via WEB_VERSION dans le .env si besoin plus tard.)
-  webVersion: process.env.WEB_VERSION || "2.3000.1054759074",
+  webVersion: process.env.WEB_VERSION || "2.3000.1055837054-alpha",
   webVersionCache: {
     type: "remote",
     remotePath:
       "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/" +
-      (process.env.WEB_VERSION || "2.3000.1054759074") +
+      (process.env.WEB_VERSION || "2.3000.1055837054-alpha") +
       ".html",
   },
   puppeteer: {
