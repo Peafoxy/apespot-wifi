@@ -103,6 +103,19 @@ else log("Aucun Chrome/Edge détecté — le robot utilisera le navigateur tél�
 
 const client = new Client({
   authStrategy: new LocalAuth({ dataPath: "./session" }),
+  // Fin 2026, WhatsApp Web a changé : une session NON connectée est redirigée
+  // vers /login/, une page qui ne contient plus le module que whatsapp-web.js
+  // attend -> blocage « Waiting failed: 30000ms » et aucun QR généré.
+  // On fige une version de WhatsApp Web qui fonctionne encore pour générer le QR.
+  // (Version modifiable via WEB_VERSION dans le .env si besoin plus tard.)
+  webVersion: process.env.WEB_VERSION || "2.3000.1054759074",
+  webVersionCache: {
+    type: "remote",
+    remotePath:
+      "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/" +
+      (process.env.WEB_VERSION || "2.3000.1054759074") +
+      ".html",
+  },
   puppeteer: {
     args: ["--no-sandbox", "--disable-setuid-sandbox"],
     ...(NAVIGATEUR ? { executablePath: NAVIGATEUR } : {}),
