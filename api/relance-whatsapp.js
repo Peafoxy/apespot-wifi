@@ -44,6 +44,8 @@ const NUMERO_APESPOT = (process.env.WHATSAPP_NUMERO_APESPOT || "22892285325").re
 const LANGUE = "fr";
 // Modèle Meta du reçu de réabonnement (en-tête Document = PDF, corps {{1}}=nom).
 const MODELE_RECU = process.env.MODELE_RECU || "recu_reabonnement";
+// Modèle d'annonce aux autres admins ({{1}}=auteur,{{2}}=client,{{3}}=date,{{4}}=montant,{{5}}=mode).
+const MODELE_ANNONCE = process.env.MODELE_ANNONCE || "annonce_reabo_admin";
 // Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
 const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
@@ -279,6 +281,28 @@ async function envoyerRecuClient(to, nom, dateFr, pdfBase64, pdfNom) {
   if (!res.ok) throw new Error(`YCloud reçu ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
 }
 
+// Montant "2000" -> "2 000" (séparateur de milliers, sans dépendre de la locale).
+function fmtMontant(n) { return String(Number(n) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
+
+// Annonce du réabonnement aux autres admins via le modèle annonce_reabo_admin.
+// Renvoie le nombre d'admins effectivement notifiés.
+async function envoyerAnnonceAdmins(destinataires, auteur, client, dateFr, montant, mode) {
+  let n = 0;
+  for (const d of (destinataires || [])) {
+    const tel = normalizePhone(d && d.telephone);
+    if (!tel) continue;
+    try {
+      await envoyerModele(tel, {
+        name: MODELE_ANNONCE,
+        params: [auteur || "Un administrateur", client || "", dateFr || "", fmtMontant(montant), mode || "Mix by Yas"],
+      });
+      n++;
+    } catch (e) { console.error("annonce admin", tel, e.message); }
+    await sleep(300);
+  }
+  return n;
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -466,11 +490,18 @@ async function traiterCommande(adminTel, texte) {
       } else {
         ligneClient = "Client sans numéro WhatsApp.";
       }
+      // Annonce aux autres admins (modèle annonce_reabo_admin).
+      let nbAdmins = 0;
+      try {
+        const dests = (data.broadcast && data.broadcast.destinataires) || [];
+        const auteur = (data.broadcast && data.broadcast.auteur) || "Un administrateur";
+        nbAdmins = await envoyerAnnonceAdmins(dests, auteur, data.client.nom, data.client.newExpirationFr, pend.montant, data.mode);
+      } catch (e) { console.error("annonce admins", e.message); }
       await envoyerTexte(adminTel,
         `✅ *${data.client.nom}* réactivé jusqu'au *${data.client.newExpirationFr}*.\n` +
         `Paiement de ${pend.montant} F (${data.mode || "Mix by Yas"}) enregistré dans la caisse.\n` +
         ligneClient +
-        "\nℹ️ Annonce aux autres admins : à venir.");
+        (nbAdmins > 0 ? `\n📣 ${nbAdmins} autre(s) admin(s) informé(s).` : ""));
       return;
     }
     if (haut === "NON" || haut === "ANNULER") {
