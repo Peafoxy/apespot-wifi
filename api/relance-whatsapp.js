@@ -351,6 +351,40 @@ async function modeNotifBonus(req, res) {
   res.status(200).json({ ok: true, mode: "notif-bonus", total: rows.length, envoyes, ignores, echecs });
 }
 
+async function marquerOutboxEnvoye(id) {
+  await fetch(`${SUPABASE_URL}/rest/v1/wifi_outbox?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH", headers: sbHeaders({ Prefer: "return=minimal" }),
+    body: JSON.stringify({ statut: "envoye" }),
+  }).catch(() => {});
+}
+
+// Mode cron : envoie les reçus de réabonnement en attente dans la file (wifi_outbox,
+// lignes avec un PDF) via le modèle recu_reabonnement. Couvre les réabonnements
+// faits depuis l'app et les réabonnements programmés (l'ancien rôle du robot).
+async function modeNotifRecu(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/wifi_outbox?statut=eq.en_attente&pdf_base64=not.is.null&select=id,telephone,nom,message,pdf_base64,pdf_nom&order=created_at.asc&limit=20`,
+    { headers: sbHeaders() }
+  );
+  if (!r.ok) { const t = await r.text().catch(() => ""); res.status(500).json({ ok: false, error: `lecture ${r.status} ${t}` }); return; }
+  const rows = (await r.json().catch(() => [])) || [];
+  let envoyes = 0, ignores = 0, echecs = 0;
+  for (const m of rows) {
+    const tel = normalizePhone(m.telephone);
+    if (!tel || !m.pdf_base64) { await marquerOutboxEnvoye(m.id); ignores++; continue; }
+    // La date d'échéance est déjà écrite dans le message (ex. "jusqu'au 23/12/2026").
+    const dateFr = ((m.message || "").match(/\d{2}\/\d{2}\/\d{4}/) || [""])[0];
+    try {
+      await envoyerRecuClient(tel, m.nom || "client", dateFr, m.pdf_base64, m.pdf_nom || "recu.pdf");
+      await marquerOutboxEnvoye(m.id);
+      envoyes++;
+    } catch (e) { console.error("recu outbox", m.id, e.message); echecs++; }
+    await sleep(400);
+  }
+  res.status(200).json({ ok: true, mode: "notif-recu", total: rows.length, envoyes, ignores, echecs });
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -613,6 +647,12 @@ export default async (req, res) => {
   // Mode notification des bonus (cron) : ?notif=bonus
   if (req.query && req.query.notif === "bonus") {
     await modeNotifBonus(req, res);
+    return;
+  }
+
+  // Mode envoi des reçus en file (cron) : ?notif=recu
+  if (req.query && req.query.notif === "recu") {
+    await modeNotifRecu(req, res);
     return;
   }
 
