@@ -32,6 +32,9 @@ import { SUPABASE_URL, sbHeaders, envError, sleep } from "./_lib.js";
 
 const CLE_ROBOT = process.env.ROBOT_WHATSAPP_CLE;
 const CLE_CRON = process.env.RELANCE_CRON_SECRET;
+// Secret dédié au webhook entrant (que l'on met dans l'URL configurée chez
+// YCloud). Isolé des clés du cron pour ne pas confier celles-ci à un tiers.
+const CLE_WEBHOOK = process.env.WHATSAPP_WEBHOOK_SECRET;
 const FENETRE_JOURS = 4; // de J (expire aujourd'hui) à J+4 inclus (liste robot)
 
 // --- API officielle (YCloud) ---
@@ -39,6 +42,8 @@ const YCLOUD_API_KEY = process.env.YCLOUD_APESPOT_API_KEY;
 // Numéro expéditeur APESPOT (chiffres seuls). Surchargable par variable d'env.
 const NUMERO_APESPOT = (process.env.WHATSAPP_NUMERO_APESPOT || "22892285325").replace(/[^\d]/g, "");
 const LANGUE = "fr";
+// Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
+const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
 function pad(n) { return String(n).padStart(2, "0"); }
 function ymd(d) { return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; }
@@ -199,6 +204,230 @@ async function modeEnvoiOfficiel(req, res, today, todayStr) {
   res.status(200).json({ ok: true, mode: "envoi", date: todayStr, total: rows.length, envoyes, ignores, echecs, dry: !!dry, resultats });
 }
 
+// ===========================================================================
+// COMMANDES ENTRANTES (webhook YCloud) : ?webhook=1
+// Remplace l'écoute des messages par le robot whatsapp-web.js. Le compte YCloud
+// envoie ici les messages reçus sur TOUS ses numéros : on ne traite que ceux
+// destinés au numéro APESPOT, et seuls les administrateurs (vérifié côté serveur
+// par reactiver / depenses-validation) sont obéis. Les réponses à l'admin sont
+// en texte libre (autorisé : l'admin vient d'écrire, fenêtre 24h ouverte).
+// ===========================================================================
+const PENDING_TTL_MIN = 10;
+
+async function envoyerTexte(to, body) {
+  const corps = { from: NUMERO_APESPOT, to, type: "text", text: { body: String(body).slice(0, 4000) } };
+  try {
+    const res = await fetch("https://api.ycloud.com/v2/whatsapp/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": YCLOUD_API_KEY },
+      body: JSON.stringify(corps),
+    });
+    if (!res.ok) console.error("YCloud texte", res.status, (await res.text().catch(() => "")).slice(0, 200));
+  } catch (e) { console.error("YCloud texte err", e.message); }
+}
+
+// Appels internes aux endpoints existants (mêmes contrats que pour le robot).
+async function appReactiverGET(q, adminTel) {
+  const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
+  const res = await fetch(url);
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+async function appReactiverPOST(id, montant, mode, adminTel, force) {
+  const corps = { id, montant, admin_tel: adminTel };
+  if (mode) corps.mode = mode;
+  if (force) corps.force = true;
+  const res = await fetch(`${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps),
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+async function appDepensesDecider(code, decision, motif, adminTel) {
+  const res = await fetch(`${APP_URL}/api/depenses-validation?cle=${encodeURIComponent(CLE_ROBOT || "")}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "decider", code, decision, motif, admin_tel: adminTel }),
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+// --- État en base (serveur sans mémoire) ---
+async function setPending(adminTel, data) {
+  const expire = new Date(Date.now() + PENDING_TTL_MIN * 60000).toISOString();
+  await fetch(`${SUPABASE_URL}/rest/v1/wifi_wa_pending?on_conflict=admin_tel`, {
+    method: "POST",
+    headers: sbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+    body: JSON.stringify({ admin_tel: adminTel, data, expire_at: expire }),
+  }).catch(() => {});
+}
+async function getPending(adminTel) {
+  const nowIso = new Date().toISOString();
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/wifi_wa_pending?admin_tel=eq.${encodeURIComponent(adminTel)}&expire_at=gt.${encodeURIComponent(nowIso)}&select=data`,
+    { headers: sbHeaders() }
+  ).catch(() => null);
+  if (!r || !r.ok) return null;
+  const rows = await r.json().catch(() => []);
+  return rows && rows[0] ? rows[0].data : null;
+}
+async function delPending(adminTel) {
+  await fetch(`${SUPABASE_URL}/rest/v1/wifi_wa_pending?admin_tel=eq.${encodeURIComponent(adminTel)}`, {
+    method: "DELETE", headers: sbHeaders({ Prefer: "return=minimal" }),
+  }).catch(() => {});
+}
+// Anti-doublon : true si le message a déjà été traité (YCloud peut ré-émettre).
+async function dejaVu(mid) {
+  if (!mid) return false;
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/wifi_wa_seen?mid=eq.${encodeURIComponent(mid)}&select=mid`, { headers: sbHeaders() }).catch(() => null);
+  if (r && r.ok) {
+    const rows = await r.json().catch(() => []);
+    if (rows && rows.length) return true;
+  }
+  await fetch(`${SUPABASE_URL}/rest/v1/wifi_wa_seen`, {
+    method: "POST", headers: sbHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ mid }),
+  }).catch(() => {});
+  return false;
+}
+
+// Extrait le message utile du payload YCloud, quel que soit l'emboîtement.
+function extraireMessage(body) {
+  if (typeof body === "string") { try { body = JSON.parse(body); } catch { return null; } }
+  if (!body || typeof body !== "object") return null;
+  const m = body.whatsappInboundMessage || (body.data && body.data.whatsappInboundMessage) || null;
+  if (!m || typeof m !== "object") return null;
+  const from = String(m.from || "").replace(/[^\d]/g, "");
+  const to = String(m.to || "").replace(/[^\d]/g, "");
+  const mid = m.id || m.wamid || m.messageId || "";
+  const texte =
+    (m.text && m.text.body) ||
+    (m.button && (m.button.text || m.button.payload)) ||
+    (m.interactive && m.interactive.button_reply && m.interactive.button_reply.title) ||
+    "";
+  return { from, to, mid: String(mid), texte: String(texte || "").trim() };
+}
+
+// Dispatch d'une commande admin (reprend la logique de traiterMessage du robot).
+async function traiterCommande(adminTel, texte) {
+  const haut = texte.toUpperCase();
+  if (!haut) return;
+
+  // 1) REACTIVER <nom|code> <montant> [mode]
+  if (haut.startsWith("REACTIVER") || haut.startsWith("RÉACTIVER")) {
+    const reste = texte.replace(/^r[ée]activer/i, "").trim();
+    const tokens = reste.split(/\s+/).filter(Boolean);
+    const idxMontant = tokens.findIndex((t) => /^\d+$/.test(t.replace(/[.\s]/g, "")));
+    const montant = idxMontant >= 0 ? parseInt(tokens[idxMontant].replace(/[.\s]/g, ""), 10) : NaN;
+    const q = (idxMontant >= 0 ? tokens.slice(0, idxMontant) : tokens).join(" ").trim();
+    const mode = idxMontant >= 0 ? tokens.slice(idxMontant + 1).join(" ").trim() : "";
+    if (!q || isNaN(montant) || montant <= 0) {
+      await envoyerTexte(adminTel, "Format : REACTIVER <nom ou code> <montant> [mode]\nEx : REACTIVER BODJONA 2000\nEx : REACTIVER BODJONA 2000 espèces");
+      return;
+    }
+    const { status, data } = await appReactiverGET(q, adminTel);
+    if (status === 403) return; // pas un admin : silence
+    if (!data.ok) { await envoyerTexte(adminTel, "Erreur lors de la recherche. Réessaie."); return; }
+    const matches = data.matches || [];
+    if (matches.length === 0) { await envoyerTexte(adminTel, `Aucun client trouvé pour « ${q} ».`); return; }
+    if (matches.length > 1) {
+      const liste = matches.slice(0, 8).map((m) => `• ${m.nom} (code ${m.accessCode}) — expire le ${m.dateExpFr}`).join("\n");
+      await envoyerTexte(adminTel, `Plusieurs clients correspondent :\n${liste}\n\nRenvoie avec le CODE, ex : REACTIVER ${matches[0].accessCode} ${montant}`);
+      return;
+    }
+    const m = matches[0];
+    const modeAffiche = mode || "Mix by Yas";
+    const garde = m.garde || {};
+    if (garde.bloque) {
+      await envoyerTexte(adminTel, `⏳ *${m.nom}* vient d'être réabonné.\nRéessaie dans ${garde.minutesLeft} min (ou via l'app par l'administrateur principal).`);
+      return;
+    }
+    const avert = m.aNumero ? "" : "\n⚠️ Ce client n'a pas de numéro.";
+    let avertDouble = "";
+    if (garde.avertir) {
+      const qui = garde.qui ? ` par ${garde.qui}` : "";
+      const quand = garde.quandFr ? ` le ${garde.quandFr}` : "";
+      avertDouble = `\n⚠️ Déjà réabonné${qui}${quand}. Confirme seulement si c'est bien un nouveau paiement.`;
+    }
+    await setPending(adminTel, { id: m.id, nom: m.nom, montant, mode, newExpirationFr: m.newExpirationFr, force: !!garde.avertir });
+    await envoyerTexte(adminTel,
+      `Trouvé : *${m.nom}* (code ${m.accessCode})\n` +
+      `Expire le ${m.dateExpFr} → nouvelle échéance le *${m.newExpirationFr}*\n` +
+      `Paiement : *${montant} F* (${modeAffiche})${avert}${avertDouble}\n\n` +
+      `Réponds *OUI* pour confirmer, ou *NON* pour annuler.`);
+    return;
+  }
+
+  // 1bis) VALIDER / REJETER <code> [motif] (réservé à l'admin principal côté serveur)
+  if (haut.startsWith("VALIDER") || haut.startsWith("REJETER")) {
+    const estRejet = haut.startsWith("REJETER");
+    const reste = texte.replace(/^(valider|rejeter)/i, "").trim();
+    const toks = reste.split(/\s+/).filter(Boolean);
+    const code = (toks[0] || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const motif = toks.slice(1).join(" ").trim();
+    if (!code) { await envoyerTexte(adminTel, "Format : VALIDER <code>  ou  REJETER <code> motif"); return; }
+    if (estRejet && !motif) { await envoyerTexte(adminTel, `Motif obligatoire pour rejeter.\nEx : REJETER ${code} trop cher`); return; }
+    const { status, data } = await appDepensesDecider(code, estRejet ? "rejeter" : "valider", motif, adminTel);
+    if (status === 403) { await envoyerTexte(adminTel, "Validation réservée à l'administrateur principal."); return; }
+    if (!data.ok) {
+      if (data.error === "introuvable") await envoyerTexte(adminTel, `Aucune dépense en attente avec le code ${code}.`);
+      else if (data.error === "motif_requis") await envoyerTexte(adminTel, "Motif obligatoire pour rejeter.");
+      else await envoyerTexte(adminTel, "Erreur lors de la décision. Réessaie.");
+      return;
+    }
+    const suffixe = (data.initiator && data.initiator.telephone)
+      ? "\n(La notification à l'initiateur suivra, une fois le modèle officiel en place.)" : "";
+    await envoyerTexte(adminTel, (data.adminConfirm || "Fait.") + suffixe);
+    return;
+  }
+
+  // 2) OUI / NON — seulement s'il y a une confirmation en attente.
+  const pend = await getPending(adminTel);
+  if (pend) {
+    if (haut === "OUI") {
+      await delPending(adminTel);
+      const { status, data } = await appReactiverPOST(pend.id, pend.montant, pend.mode, adminTel, pend.force);
+      if (status === 403) { await envoyerTexte(adminTel, "Action refusée : tu n'es pas autorisé."); return; }
+      if (status === 409 && data && data.error === "bloque_1h") {
+        await envoyerTexte(adminTel, `⏳ *${pend.nom}* vient d'être réabonné. Réessaie dans ${data.minutesLeft} min.`);
+        return;
+      }
+      if (status === 409 && data && data.error === "confirmation_requise") {
+        const qui = data.qui ? ` par ${data.qui}` : "";
+        const quand = data.quandFr ? ` le ${data.quandFr}` : "";
+        await setPending(adminTel, { ...pend, force: true });
+        await envoyerTexte(adminTel, `⚠️ *${pend.nom}* a déjà été réabonné${qui}${quand}.\nRéponds *OUI* pour confirmer quand même, ou *NON* pour annuler.`);
+        return;
+      }
+      if (!data.ok) { await envoyerTexte(adminTel, "Échec de la réactivation. Réessaie ou vérifie dans l'app."); return; }
+      const aClient = data.client && data.client.telephone;
+      await envoyerTexte(adminTel,
+        `✅ *${data.client.nom}* réactivé jusqu'au *${data.client.newExpirationFr}*.\n` +
+        `Paiement de ${pend.montant} F (${data.mode || "Mix by Yas"}) enregistré dans la caisse.\n` +
+        (aClient
+          ? "ℹ️ Notification + reçu PDF au client : à venir (modèle officiel en cours de migration)."
+          : "Client sans numéro WhatsApp.") +
+        "\nℹ️ Annonce aux autres admins : également à venir.");
+      return;
+    }
+    if (haut === "NON" || haut === "ANNULER") {
+      await delPending(adminTel);
+      await envoyerTexte(adminTel, "Réactivation annulée.");
+      return;
+    }
+  }
+  // Tout autre message : rien (support humain).
+}
+
+// Point d'entrée du webhook : filtre le numéro, déduplique, dispatche.
+async function traiterWebhook(req) {
+  const body = (typeof req.body === "string") ? (() => { try { return JSON.parse(req.body); } catch { return {}; } })() : (req.body || {});
+  const evType = body && body.type ? String(body.type) : "";
+  if (evType && !/inbound/i.test(evType)) return; // on ignore les accusés de réception, statuts, etc.
+  const msg = extraireMessage(body);
+  if (!msg || !msg.from) return;
+  if (msg.to && msg.to !== NUMERO_APESPOT) return; // message destiné à un autre numéro (BMI) : ignoré
+  if (!msg.texte) return;
+  if (await dejaVu(msg.mid)) return;
+  await traiterCommande(msg.from, msg.texte);
+}
+
 export default async (req, res) => {
   const err = envError();
   if (err) { res.status(500).json({ ok: false, error: err }); return; }
@@ -206,7 +435,11 @@ export default async (req, res) => {
   // Autorisation fail-closed : il faut la clé du robot (ou, à défaut, celle du
   // cron existant). Sans clé configurée côté serveur, on refuse tout.
   const cle = (req.query && req.query.cle) || "";
-  const autorise = (CLE_ROBOT && cle === CLE_ROBOT) || (CLE_CRON && cle === CLE_CRON);
+  const estWebhook = req.query && (req.query.webhook === "1" || req.query.webhook === "true");
+  const autorise =
+    (CLE_ROBOT && cle === CLE_ROBOT) ||
+    (CLE_CRON && cle === CLE_CRON) ||
+    (estWebhook && CLE_WEBHOOK && cle === CLE_WEBHOOK);
   if (!autorise) {
     res.status(401).json({ ok: false, error: "Non autorisé." });
     return;
@@ -219,6 +452,15 @@ export default async (req, res) => {
   // Mode envoi officiel (YCloud) : ?envoyer=1
   if (req.query && (req.query.envoyer === "1" || req.query.envoyer === "true")) {
     await modeEnvoiOfficiel(req, res, today, todayStr);
+    return;
+  }
+
+  // Webhook commandes entrantes (YCloud) : ?webhook=1
+  // On répond TOUJOURS 200 (même en cas d'erreur interne) pour éviter que YCloud
+  // ne ré-essaie en boucle puis ne désactive le webhook.
+  if (req.query && (req.query.webhook === "1" || req.query.webhook === "true")) {
+    try { await traiterWebhook(req); } catch (e) { console.error("webhook", e && e.message); }
+    res.status(200).json({ ok: true });
     return;
   }
 
