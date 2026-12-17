@@ -463,6 +463,7 @@ export default async (req, res) => {
       const broadcast = {
         message: messageEquipe(adminNom, c.nom, fmtDateFr(newExp), montant, mode),
         destinataires, // [{ nom, telephone }]
+        auteur: adminNom, // nom de l'admin auteur (pour le modèle annonce_reabo_admin)
       };
 
       res.status(200).json({
