@@ -46,6 +46,8 @@ const LANGUE = "fr";
 const MODELE_RECU = process.env.MODELE_RECU || "recu_reabonnement";
 // Modèle d'annonce aux autres admins ({{1}}=auteur,{{2}}=client,{{3}}=date,{{4}}=montant,{{5}}=mode).
 const MODELE_ANNONCE = process.env.MODELE_ANNONCE || "annonce_reabo_admin";
+// Modèle de prolongation/bonus ({{1}}=nom, {{2}}=durée du bonus, {{3}}=date).
+const MODELE_BONUS = process.env.MODELE_BONUS || "bonus_offert";
 // Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
 const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
@@ -301,6 +303,52 @@ async function envoyerAnnonceAdmins(destinataires, auteur, client, dateFr, monta
     await sleep(300);
   }
   return n;
+}
+
+// Formate la durée d'un bonus : quantité + unité, ex. "3 jours", "1 semaine".
+function dureeBonus(quantite, unite) {
+  const q = Number(quantite) || 0;
+  const u = unite || "jour";
+  const pluriel = (q > 1 && u !== "mois") ? "s" : "";
+  return `${q} ${u}${pluriel}`;
+}
+
+async function marquerBonus(id) {
+  await fetch(`${SUPABASE_URL}/rest/v1/wifi_bonus?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH", headers: sbHeaders({ Prefer: "return=minimal" }),
+    body: JSON.stringify({ wa_notifie_le: new Date().toISOString() }),
+  }).catch(() => {});
+}
+
+// Mode cron : envoie le modèle bonus_offert pour les nouveaux bonus non notifiés.
+async function modeNotifBonus(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/wifi_bonus?wa_notifie_le=is.null&select=id,client_id,client_nom,quantite,unite&order=created_at.asc&limit=20`,
+    { headers: sbHeaders() }
+  );
+  if (!r.ok) { const t = await r.text().catch(() => ""); res.status(500).json({ ok: false, error: `lecture ${r.status} ${t}` }); return; }
+  const rows = (await r.json().catch(() => [])) || [];
+  let envoyes = 0, ignores = 0, echecs = 0;
+  for (const b of rows) {
+    let cli = null;
+    if (b.client_id) {
+      const cr = await fetch(`${SUPABASE_URL}/rest/v1/wifi_clients?id=eq.${encodeURIComponent(b.client_id)}&select=nom,telephone,date_exp`, { headers: sbHeaders() }).catch(() => null);
+      if (cr && cr.ok) { const a = await cr.json().catch(() => []); cli = a && a[0]; }
+    }
+    const tel = normalizePhone(cli && cli.telephone);
+    if (!tel) { await marquerBonus(b.id); ignores++; continue; } // pas de numéro : on marque pour ne pas boucler
+    try {
+      await envoyerModele(tel, {
+        name: MODELE_BONUS,
+        params: [cli.nom || b.client_nom || "client", dureeBonus(b.quantite, b.unite), fmtDateFr(cli.date_exp)],
+      });
+      await marquerBonus(b.id);
+      envoyes++;
+    } catch (e) { console.error("bonus", b.id, e.message); echecs++; }
+    await sleep(400);
+  }
+  res.status(200).json({ ok: true, mode: "notif-bonus", total: rows.length, envoyes, ignores, echecs });
 }
 
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
@@ -559,6 +607,12 @@ export default async (req, res) => {
   if (req.query && (req.query.webhook === "1" || req.query.webhook === "true")) {
     try { await traiterWebhook(req); } catch (e) { console.error("webhook", e && e.message); }
     res.status(200).json({ ok: true });
+    return;
+  }
+
+  // Mode notification des bonus (cron) : ?notif=bonus
+  if (req.query && req.query.notif === "bonus") {
+    await modeNotifBonus(req, res);
     return;
   }
 
