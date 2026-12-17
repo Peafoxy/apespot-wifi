@@ -42,6 +42,8 @@ const YCLOUD_API_KEY = process.env.YCLOUD_APESPOT_API_KEY;
 // Numéro expéditeur APESPOT (chiffres seuls). Surchargable par variable d'env.
 const NUMERO_APESPOT = (process.env.WHATSAPP_NUMERO_APESPOT || "22892285325").replace(/[^\d]/g, "");
 const LANGUE = "fr";
+// Modèle Meta du reçu de réabonnement (en-tête Document = PDF, corps {{1}}=nom).
+const MODELE_RECU = process.env.MODELE_RECU || "recu_reabonnement";
 // Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
 const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
@@ -226,6 +228,53 @@ async function envoyerTexte(to, body) {
   } catch (e) { console.error("YCloud texte err", e.message); }
 }
 
+// Téléverse le reçu PDF (base64) dans le bucket privé "receipts" et renvoie une
+// URL signée (1h) que Meta ira récupérer pour la pièce jointe du modèle.
+async function uploadRecu(pdfBase64, pdfNom) {
+  const octets = Buffer.from(pdfBase64, "base64");
+  const safe = (pdfNom || "recu.pdf").replace(/[^A-Za-z0-9._-]+/g, "-");
+  const chemin = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safe}`;
+  const up = await fetch(`${SUPABASE_URL}/storage/v1/object/receipts/${encodeURIComponent(chemin)}`, {
+    method: "POST",
+    headers: sbHeaders({ "Content-Type": "application/pdf", "x-upsert": "true" }),
+    body: octets,
+  });
+  if (!up.ok) throw new Error(`upload reçu ${up.status} ${(await up.text().catch(() => "")).slice(0, 150)}`);
+  const sg = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/receipts/${encodeURIComponent(chemin)}`, {
+    method: "POST",
+    headers: sbHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ expiresIn: 3600 }),
+  });
+  if (!sg.ok) throw new Error(`signature reçu ${sg.status}`);
+  const d = await sg.json().catch(() => ({}));
+  if (!d.signedURL) throw new Error("URL signée absente");
+  return `${SUPABASE_URL}/storage/v1${d.signedURL}`;
+}
+
+// Envoie au client le modèle "reçu de réabonnement" avec le PDF en pièce jointe.
+async function envoyerRecuClient(to, nom, pdfBase64, pdfNom) {
+  const lien = await uploadRecu(pdfBase64, pdfNom);
+  const corps = {
+    from: NUMERO_APESPOT,
+    to,
+    type: "template",
+    template: {
+      name: MODELE_RECU,
+      language: { code: LANGUE },
+      components: [
+        { type: "header", parameters: [{ type: "document", document: { link: lien, filename: pdfNom || "recu.pdf" } }] },
+        { type: "body", parameters: [{ type: "text", text: String(nom || "client") }] },
+      ],
+    },
+  };
+  const res = await fetch("https://api.ycloud.com/v2/whatsapp/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-Key": YCLOUD_API_KEY },
+    body: JSON.stringify(corps),
+  });
+  if (!res.ok) throw new Error(`YCloud reçu ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -396,14 +445,28 @@ async function traiterCommande(adminTel, texte) {
         return;
       }
       if (!data.ok) { await envoyerTexte(adminTel, "Échec de la réactivation. Réessaie ou vérifie dans l'app."); return; }
+      // Envoi du reçu PDF au client (best-effort : la réactivation est déjà
+      // faite ; en cas d'échec on en informe l'admin sans tout bloquer).
       const aClient = data.client && data.client.telephone;
+      let ligneClient;
+      if (aClient && data.recuPdf) {
+        try {
+          await envoyerRecuClient(data.client.telephone, data.client.nom, data.recuPdf, data.recuNom);
+          ligneClient = "✅ Reçu PDF envoyé au client.";
+        } catch (e) {
+          console.error("recu client", e.message);
+          ligneClient = "⚠️ Reçu NON envoyé au client (modèle non encore approuvé ? réessaie depuis l'app).";
+        }
+      } else if (aClient) {
+        ligneClient = "Reçu indisponible (PDF non généré).";
+      } else {
+        ligneClient = "Client sans numéro WhatsApp.";
+      }
       await envoyerTexte(adminTel,
         `✅ *${data.client.nom}* réactivé jusqu'au *${data.client.newExpirationFr}*.\n` +
         `Paiement de ${pend.montant} F (${data.mode || "Mix by Yas"}) enregistré dans la caisse.\n` +
-        (aClient
-          ? "ℹ️ Notification + reçu PDF au client : à venir (modèle officiel en cours de migration)."
-          : "Client sans numéro WhatsApp.") +
-        "\nℹ️ Annonce aux autres admins : également à venir.");
+        ligneClient +
+        "\nℹ️ Annonce aux autres admins : à venir.");
       return;
     }
     if (haut === "NON" || haut === "ANNULER") {
