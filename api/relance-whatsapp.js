@@ -252,7 +252,7 @@ async function uploadRecu(pdfBase64, pdfNom) {
 }
 
 // Envoie au client le modèle "reçu de réabonnement" avec le PDF en pièce jointe.
-async function envoyerRecuClient(to, nom, pdfBase64, pdfNom) {
+async function envoyerRecuClient(to, nom, dateFr, pdfBase64, pdfNom) {
   const lien = await uploadRecu(pdfBase64, pdfNom);
   const corps = {
     from: NUMERO_APESPOT,
@@ -263,7 +263,11 @@ async function envoyerRecuClient(to, nom, pdfBase64, pdfNom) {
       language: { code: LANGUE },
       components: [
         { type: "header", parameters: [{ type: "document", document: { link: lien, filename: pdfNom || "recu.pdf" } }] },
-        { type: "body", parameters: [{ type: "text", text: String(nom || "client") }] },
+        // {{1}} = nom du client, {{2}} = nouvelle date d'échéance.
+        { type: "body", parameters: [
+          { type: "text", text: String(nom || "client") },
+          { type: "text", text: String(dateFr || "") },
+        ] },
       ],
     },
   };
@@ -451,7 +455,7 @@ async function traiterCommande(adminTel, texte) {
       let ligneClient;
       if (aClient && data.recuPdf) {
         try {
-          await envoyerRecuClient(data.client.telephone, data.client.nom, data.recuPdf, data.recuNom);
+          await envoyerRecuClient(data.client.telephone, data.client.nom, data.client.newExpirationFr, data.recuPdf, data.recuNom);
           ligneClient = "✅ Reçu PDF envoyé au client.";
         } catch (e) {
           console.error("recu client", e.message);
