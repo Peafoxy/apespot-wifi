@@ -385,6 +385,42 @@ async function modeNotifRecu(req, res) {
   res.status(200).json({ ok: true, mode: "notif-recu", total: rows.length, envoyes, ignores, echecs });
 }
 
+// Mode cron : envoie les alertes internes à l'équipe (nouveau paiement, ticket,
+// réclamation, réabonnement fiche) via les modèles officiels. Lit les événements
+// auprès de /api/alertes-equipe (qui fournit modele + params + destinataires),
+// envoie à chaque destinataire, puis marque les événements traités.
+async function modeNotifAlertes(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  let events = [];
+  try {
+    const gr = await fetch(`${APP_URL}/api/alertes-equipe?cle=${encodeURIComponent(CLE_ROBOT || "")}`);
+    const gd = await gr.json().catch(() => ({}));
+    events = (gd && gd.events) || [];
+  } catch (e) { res.status(500).json({ ok: false, error: "lecture alertes " + e.message }); return; }
+
+  const marks = [];
+  let envoyes = 0, echecs = 0;
+  for (const ev of events) {
+    if (!ev || !ev.modele || !Array.isArray(ev.params)) { if (ev) marks.push({ table: ev.table, id: ev.id }); continue; }
+    const dests = Array.from(new Set((ev.recipients || []).map(normalizePhone).filter(Boolean)));
+    let auMoinsUn = false;
+    for (const tel of dests) {
+      try { await envoyerModele(tel, { name: ev.modele, params: ev.params }); auMoinsUn = true; envoyes++; }
+      catch (e) { console.error("alerte", ev.table, tel, e.message); echecs++; }
+      await sleep(300);
+    }
+    // Marqué si au moins un envoi OK, ou aucun destinataire. Si tout échoue
+    // (ex. modèle pas encore approuvé), on ne marque pas → nouvelle tentative.
+    if (auMoinsUn || dests.length === 0) marks.push({ table: ev.table, id: ev.id });
+  }
+  if (marks.length) {
+    await fetch(`${APP_URL}/api/alertes-equipe?cle=${encodeURIComponent(CLE_ROBOT || "")}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ marks }),
+    }).catch(() => {});
+  }
+  res.status(200).json({ ok: true, mode: "notif-alertes", events: events.length, envoyes, echecs, marques: marks.length });
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -653,6 +689,12 @@ export default async (req, res) => {
   // Mode envoi des reçus en file (cron) : ?notif=recu
   if (req.query && req.query.notif === "recu") {
     await modeNotifRecu(req, res);
+    return;
+  }
+
+  // Mode alertes internes à l'équipe (cron) : ?notif=alertes
+  if (req.query && req.query.notif === "alertes") {
+    await modeNotifAlertes(req, res);
     return;
   }
 

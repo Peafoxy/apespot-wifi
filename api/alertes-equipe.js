@@ -153,6 +153,9 @@ export default async (req, res) => {
         id: r.id,
         recipients,
         message: messageReabonnement(auteur || "Un administrateur", r.client_nom || "?", fmtDateFr(r.new_expiration), r.montant, r.mode || "Cash"),
+        // Modèle officiel + variables pour l'envoi via l'API WhatsApp (annonce_reabo_admin).
+        modele: "annonce_reabo_admin",
+        params: [auteur || "Un administrateur", r.client_nom || "?", fmtDateFr(r.new_expiration), fmtMontant(r.montant), r.mode || "Cash"],
       });
     }
 
@@ -166,7 +169,11 @@ export default async (req, res) => {
       lignes.push("➡️ À valider dans l'application.");
       // Un paiement reste signalé même s'il n'y a aucun admin avec numéro :
       // on le marque quand même (recipients vide) pour ne pas le ressortir sans fin.
-      events.push({ table: "wifi_payment_requests", id: p.id, recipients: destPaiement, message: lignes.join("\n") });
+      events.push({
+        table: "wifi_payment_requests", id: p.id, recipients: destPaiement, message: lignes.join("\n"),
+        modele: "alerte_paiement",
+        params: [p.client_nom || "?", fmtMontant(p.montant), p.mode || "—"],
+      });
     }
 
     for (const t of tickets) {
@@ -176,7 +183,11 @@ export default async (req, res) => {
       ];
       if (t.note) lignes.push(`Note : ${t.note}`);
       lignes.push("➡️ Voir dans l'application.");
-      events.push({ table: "wifi_ticket_requests", id: t.id, recipients: destTicketRecla, message: lignes.join("\n") });
+      events.push({
+        table: "wifi_ticket_requests", id: t.id, recipients: destTicketRecla, message: lignes.join("\n"),
+        modele: "alerte_ticket",
+        params: [t.client_nom || "?"],
+      });
     }
 
     for (const c of reclamations) {
@@ -188,7 +199,11 @@ export default async (req, res) => {
       if (c.description) lignes.push(`Détail : ${c.description}`);
       if (c.localisation) lignes.push(`Lieu : ${c.localisation}`);
       lignes.push("➡️ Voir dans l'application.");
-      events.push({ table: "wifi_complaints", id: c.id, recipients: destTicketRecla, message: lignes.join("\n") });
+      events.push({
+        table: "wifi_complaints", id: c.id, recipients: destTicketRecla, message: lignes.join("\n"),
+        modele: "alerte_reclamation",
+        params: [c.client_nom || "?", c.reason || "—"],
+      });
     }
 
     res.status(200).json({ ok: true, total: events.length, events });
