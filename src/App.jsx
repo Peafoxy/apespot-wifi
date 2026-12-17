@@ -4952,8 +4952,11 @@ export default function AlerteClientWifi() {
     const res = await envoyerViaRobot({ telephone: m.telephone, nom: m.nom, message: m.message, contexte: m.contexte, pdfBase64: m.pdfBase64, pdfNom: m.pdfNom });
     if (res.ok) {
       if (m.onAfter) m.onAfter();
-      if (res.robotOnline) {
-        showToast(`Message programmé pour ${m.nom} — le robot l'envoie automatiquement.`);
+      // Réabonnement et bonus sont désormais envoyés automatiquement côté serveur
+      // (API WhatsApp officielle), même sans le robot : pas de message d'alerte.
+      const autoServeur = m.contexte === "reabo" || m.contexte === "bonus";
+      if (res.robotOnline || autoServeur) {
+        showToast(`Message programmé pour ${m.nom} — le client sera notifié automatiquement.`);
       } else {
         setRobotOfflineModal({ nom: m.nom, phone: res.phone, message: m.message, outboxId: res.outboxId });
       }
