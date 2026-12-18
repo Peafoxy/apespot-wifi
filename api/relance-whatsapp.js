@@ -474,8 +474,9 @@ async function modeNotifRelance(req, res) {
 }
 
 // Mode cron : envoie le message d'activation aux nouveaux clients (wifi_outbox,
-// contexte "bienvenue") via le modèle activation_abonnements. L'offre et la date
-// sont lues dans le message déjà rédigé par l'app.
+// contexte "bienvenue") via le modèle activation_abonnements. L'offre, la date et
+// le code d'accès sont lus en priorité dans la fiche client (wifi_clients), avec
+// repli sur le message rédigé par l'app. Le code est le 4e paramètre ({{4}}).
 async function modeNotifBienvenue(req, res) {
   if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
   const r = await fetch(
@@ -488,12 +489,23 @@ async function modeNotifBienvenue(req, res) {
   for (const m of rows) {
     const tel = normalizePhone(m.telephone);
     const msg = m.message || "";
-    const offreM = msg.match(/offre\s*:\s*([^\n*]+)/i);
-    const offre = (offreM && offreM[1].trim()) || "—";
-    const dateFr = (msg.match(/\d{2}\/\d{2}\/\d{4}/) || ["—"])[0];
+    // Fiche client (source fiable pour l'offre, la date et le code d'accès).
+    let cli = null;
+    if (m.nom) {
+      const cr = await fetch(
+        `${SUPABASE_URL}/rest/v1/wifi_clients?nom=eq.${encodeURIComponent(m.nom)}&select=offre,date_exp,access_code&limit=1`,
+        { headers: sbHeaders() }
+      ).catch(() => null);
+      if (cr && cr.ok) { const a = await cr.json().catch(() => []); cli = a && a[0]; }
+    }
+    const offreMsg = (msg.match(/(?:offre|debit)\s*:\s*([^\n*]+)/i) || [])[1];
+    const offre = ((cli && cli.offre) || (offreMsg && offreMsg.trim()) || "—");
+    const dateFr = (cli && cli.date_exp ? fmtDateFr(cli.date_exp) : null) || (msg.match(/\d{2}\/\d{2}\/\d{4}/) || ["—"])[0];
+    const codeMsg = (msg.match(/code\s*:\s*\*?([A-Za-z0-9]+)/i) || msg.match(/avec\s+\*?([A-Za-z0-9]{5,})\*?\s+dans/i) || [])[1];
+    const code = ((cli && cli.access_code) || codeMsg || "—");
     if (!tel) { await marquerOutboxEnvoye(m.id); ignores++; continue; }
     try {
-      await envoyerModele(tel, { name: MODELE_ACTIVATION, params: [m.nom || "client", offre, dateFr] });
+      await envoyerModele(tel, { name: MODELE_ACTIVATION, params: [m.nom || "client", offre, dateFr, code] });
       await marquerOutboxEnvoye(m.id);
       envoyes++;
     } catch (e) { console.error("bienvenue", m.id, e.message); echecs++; }
