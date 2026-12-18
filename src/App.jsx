@@ -88,6 +88,25 @@ function computeClientCode(nom, telephone) {
   return last4 + first2;
 }
 
+// Profils de vitesse (doivent correspondre EXACTEMENT aux profils du MikroTik).
+const PROFILS_VITESSE = ["2Mbps", "5Mbps", "20Mbps", "30Mbps", "50Mbps", "100Mbps", "200Mbps", "400Mbps", "1000Mbps"];
+// Sépare une offre "30Mbps/10 000F" en { vitesse: "30Mbps", prix: "10 000F" }.
+function splitOffre(offre) {
+  const s = String(offre || "");
+  const m = s.match(/(\d+)\s*Mbps/i);
+  const vitesse = m ? `${m[1]}Mbps` : "";
+  const slash = s.indexOf("/");
+  const prix = slash >= 0 ? s.slice(slash + 1).trim() : (vitesse ? "" : s.trim());
+  return { vitesse, prix };
+}
+// Recompose l'offre à partir de la vitesse (liste) et du prix (texte libre).
+function joinOffre(vitesse, prix) {
+  const v = (vitesse || "").trim();
+  const p = (prix || "").trim();
+  if (v && p) return `${v}/${p}`;
+  return v || p || "";
+}
+
 function generateUserPin() {
   // 6 chiffres : un espace 1 000 000 fois plus large qu'à 4 chiffres, ce qui
   // rend le forçage inutile (combiné à la limite de tentatives côté serveur).
@@ -1652,8 +1671,17 @@ function ClientFormModal({ clientModal, setClientModal, closeClientModal, saveCl
           />
         </div>
         <div className="field">
-          <label>Offre / Prix (ou référence)</label>
-          <input placeholder="Ex: 30 Mbps/10 000F" value={clientModal.offre} onChange={(e) => setClientModal({ ...clientModal, offre: e.target.value })} />
+          <label>Offre (vitesse)</label>
+          <select value={clientModal.offreVitesse || ""} onChange={(e) => setClientModal({ ...clientModal, offreVitesse: e.target.value })}>
+            <option value="">— Choisir la vitesse —</option>
+            {PROFILS_VITESSE.map((v) => (
+              <option key={v} value={v}>{v}</option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Prix (ou référence)</label>
+          <input placeholder="Ex: 10 000F" value={clientModal.offrePrix || ""} onChange={(e) => setClientModal({ ...clientModal, offrePrix: e.target.value })} />
         </div>
         <div className="field">
           <label>Téléphone WhatsApp</label>
@@ -4824,14 +4852,17 @@ export default function AlerteClientWifi() {
     return clients.find((c) => c.nom.trim().toLowerCase() === t) || null;
   };
 
-  const openAddClient = () => setClientModal({ editingId: null, nom: "", offre: "", telephone: "", serveur: "", pppoeLogin: "", dateExp: computeRenewedExpiration(null), accessCode: "", latitude: null, longitude: null });
-  const openEditClient = (c) =>
-    setClientModal({ editingId: c.id, nom: c.nom, offre: c.offre || "", telephone: c.telephone || "", serveur: c.serveur || "", pppoeLogin: c.pppoeLogin || "", dateExp: c.dateExp || computeRenewedExpiration(null), accessCode: c.accessCode || computeClientCode(c.nom, c.telephone || ""), latitude: c.latitude ?? null, longitude: c.longitude ?? null, previousDateExp: c.previousDateExp || null, renewedAt: c.renewedAt || null });
+  const openAddClient = () => setClientModal({ editingId: null, nom: "", offre: "", offreVitesse: "", offrePrix: "", telephone: "", serveur: "", pppoeLogin: "", dateExp: computeRenewedExpiration(null), accessCode: "", latitude: null, longitude: null });
+  const openEditClient = (c) => {
+    const o = splitOffre(c.offre || "");
+    setClientModal({ editingId: c.id, nom: c.nom, offre: c.offre || "", offreVitesse: o.vitesse, offrePrix: o.prix, telephone: c.telephone || "", serveur: c.serveur || "", pppoeLogin: c.pppoeLogin || "", dateExp: c.dateExp || computeRenewedExpiration(null), accessCode: c.accessCode || computeClientCode(c.nom, c.telephone || ""), latitude: c.latitude ?? null, longitude: c.longitude ?? null, previousDateExp: c.previousDateExp || null, renewedAt: c.renewedAt || null });
+  };
   const closeClientModal = () => setClientModal(null);
 
   const saveClientModal = async () => {
     if (busySaveClient) return;
-    const { editingId, nom, offre, telephone, serveur, pppoeLogin, dateExp, accessCode, latitude, longitude } = clientModal;
+    const { editingId, nom, offreVitesse, offrePrix, telephone, serveur, pppoeLogin, dateExp, accessCode, latitude, longitude } = clientModal;
+    const offre = joinOffre(offreVitesse, offrePrix);
     if (editingId && !isPrincipalAdmin) return showToast("Seul l'administrateur principal peut modifier un client.");
     if (!nom.trim()) return showToast("Le nom du client est requis.");
     // Le nom du client sert de clé de cloisonnement (chaque client ne voit que
