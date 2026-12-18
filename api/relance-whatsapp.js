@@ -48,8 +48,9 @@ const MODELE_RECU = process.env.MODELE_RECU || "recu_reabonnement";
 const MODELE_ANNONCE = process.env.MODELE_ANNONCE || "annonce_reabo_admin";
 // Modèle de prolongation/bonus ({{1}}=nom, {{2}}=durée du bonus, {{3}}=date).
 const MODELE_BONUS = process.env.MODELE_BONUS || "bonus_offert";
-// Modèle d'activation nouveau client ({{1}}=nom, {{2}}=offre, {{3}}=date).
-const MODELE_ACTIVATION = process.env.MODELE_ACTIVATION || "activation_abonnements";
+// Modèle d'activation nouveau client ({{1}}=nom, {{2}}=offre, {{3}}=date, {{4}}=code).
+// NB : nom du modèle validé côté YCloud = "activation_abonnement" (sans "s").
+const MODELE_ACTIVATION = process.env.MODELE_ACTIVATION || "activation_abonnement";
 // Modèles dépenses : alerte à l'admin principal, et décision à l'initiateur.
 const MODELE_ALERTE_DEPENSE = process.env.MODELE_ALERTE_DEPENSE || "alerte_depense";
 const MODELE_DEPENSE_OK = process.env.MODELE_DEPENSE_OK || "depense_validee";
