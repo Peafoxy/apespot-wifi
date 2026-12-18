@@ -1088,6 +1088,19 @@ function buildWaMessage(c) {
   const { jours, statut } = computeStatus(c.dateExp);
   const dateTxt = fmtDate(c.dateExp);
 
+  // Client à jour : aperçu identique au modèle officiel "relance_a_jour".
+  if (statut === "OK") {
+    const code = c.accessCode || "(demande ton code à APESPOT WI-FI)";
+    return [
+      `Bonjour ${c.nom}`,
+      ``,
+      `Votre abonnement WiFi APESPOT est à jour jusqu'au ${dateTxt}.`,
+      `Merci de votre confiance !`,
+      ``,
+      `Gérez votre abonnement via https://apespot-wifi.vercel.app avec ${code} dans l'espace CLIENT`,
+    ].join("\n");
+  }
+
   let statusLines;
   if (statut === "EXPIRE") {
     statusLines = `Votre abonnement WiFi APESPOT a *expiré le ${dateTxt}*\nMerci de renouveler pour rétablir votre connexion.`;

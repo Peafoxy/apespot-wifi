@@ -460,11 +460,21 @@ async function modeNotifRelance(req, res) {
   for (const m of rows) {
     const tel = normalizePhone(m.telephone);
     const msg = m.message || "";
-    const dateFr = (msg.match(/\d{2}\/\d{2}\/\d{4}/) || [""])[0];
-    const codeM = msg.match(/CODE\s*:\s*([^\s\n]+)/i);
-    const code = (codeM && codeM[1]) || "votre code";
+    // Fiche client = source fiable pour la date et le code (indépendant du
+    // texte d'aperçu). Repli sur le message si la fiche n'est pas trouvée.
+    let cli = null;
+    if (m.nom) {
+      const cr = await fetch(
+        `${SUPABASE_URL}/rest/v1/wifi_clients?nom=eq.${encodeURIComponent(m.nom)}&select=date_exp,access_code&limit=1`,
+        { headers: sbHeaders() }
+      ).catch(() => null);
+      if (cr && cr.ok) { const a = await cr.json().catch(() => []); cli = a && a[0]; }
+    }
+    const dateFr = (cli && cli.date_exp ? fmtDateFr(cli.date_exp) : null) || (msg.match(/\d{2}\/\d{2}\/\d{4}/) || [""])[0];
+    const codeMsg = (msg.match(/CODE\s*:\s*([^\s\n]+)/i) || msg.match(/avec\s+\*?([A-Za-z0-9]{5,})\*?\s+dans/i) || [])[1];
+    const code = (cli && cli.access_code) || codeMsg || "votre code";
     let diff = null;
-    const dm = dateFr.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    const dm = (dateFr || "").match(/(\d{2})\/(\d{2})\/(\d{4})/);
     if (dm) diff = Math.round((Date.UTC(+dm[3], +dm[2] - 1, +dm[1]) - today.getTime()) / 86400000);
     const modele = choisirRappelManuel(diff, m.nom, dateFr, code);
     if (!tel || !modele) { await marquerOutboxEnvoye(m.id); ignores++; continue; }
