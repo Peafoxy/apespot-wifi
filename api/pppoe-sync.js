@@ -40,6 +40,17 @@ function normServeur(s) {
 function normNom(s) {
   return String(s || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
 }
+// Profil PPPoE déduit de l'offre : "30 Mbps/10 000F" -> "30Mbps".
+function profilDepuisOffre(offre) {
+  const m = String(offre || "").match(/(\d+)\s*Mbps/i);
+  return m ? `${m[1]}Mbps` : "";
+}
+// Mot de passe PPPoE = les 4 derniers chiffres du téléphone.
+function motDePassePppoe(tel) {
+  const d = String(tel || "").replace(/[^\d]/g, "");
+  return d.length >= 4 ? d.slice(-4) : "";
+}
+const MS_30_JOURS = 30 * 24 * 60 * 60 * 1000;
 function joursAvant(dateExp) {
   if (!dateExp) return null;
   const exp = new Date(dateExp + "T00:00:00");
@@ -58,6 +69,7 @@ export default async (req, res) => {
   const bearer = /^Bearer\s+(.+)$/i.exec(req.headers["authorization"] || "");
   const token = q.token || (bearer ? bearer[1].trim() : null);
   const serveur = normServeur(q.serveur);
+  const creerMode = q.create === "1"; // le routeur (script à jour) demande les ordres de création
   if (!serveur) return res.status(400).send("# parametre 'serveur' manquant");
   if (!token || token !== SECRET) return res.status(401).send("# token invalide");
 
@@ -69,7 +81,7 @@ export default async (req, res) => {
     // seul ; le garde-fou JS (normServeur) refiltre ensuite au cas où.
     const filtreServeur = `or=(serveur.ilike.SERVEUR*${serveur},serveur.ilike.${serveur})`;
     const upstream = await fetch(
-      `${SUPABASE_URL}/rest/v1/wifi_clients?select=nom,serveur,pppoe_login,date_exp,derniere_connexion_vue,suivi_depuis&${filtreServeur}`,
+      `${SUPABASE_URL}/rest/v1/wifi_clients?select=nom,serveur,pppoe_login,date_exp,derniere_connexion_vue,suivi_depuis,offre,telephone,created_at&${filtreServeur}`,
       { headers: sbHeaders({ Accept: "application/json" }) }
     );
     if (!upstream.ok) return res.status(502).send("# erreur base");
@@ -93,6 +105,15 @@ export default async (req, res) => {
         lignes.push(`X ${login}`);
         continue;
       }
+      // CREATION (ordre "C") : seulement si le routeur la demande (&create=1) et
+      // seulement pour les clients créés récemment (≤ 30 j) — jamais recréer un
+      // ancien compte. Le routeur crée le secret s'il n'existe pas déjà.
+      if (creerMode && c.created_at && (nowMs - new Date(c.created_at).getTime()) < MS_30_JOURS) {
+        const prof = profilDepuisOffre(c.offre);
+        const pass = motDePassePppoe(c.telephone);
+        if (prof && pass) lignes.push(`C ${login}|${prof}|${pass}`);
+      }
+
       const j = joursAvant(c.date_exp);
       if (j === null) continue;                            // pas de date -> on ne touche pas
       // Coupure :

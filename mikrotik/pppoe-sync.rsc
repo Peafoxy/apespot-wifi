@@ -7,6 +7,11 @@
 #      On Event = /system script run apespot-pppoe
 # Compatible RouterOS v6 ET v7.
 #
+# CE SCRIPT CREE AUSSI les comptes : quand tu ajoutes un client dans l'app
+# APESPOT (avec son offre et son numero), le compte PPPoE est cree tout seul ici
+# (nom = celui du client, profil = la vitesse de l'offre, mot de passe = les 4
+# derniers chiffres du numero). Ca ne touche JAMAIS un compte existant.
+#
 # A FAIRE SUR CHAQUE ROUTEUR : changer "serveur" (V6/V11/V12/H2) et "token".
 # Laisse "appliquer=false" au DEBUT (mode test : ca ne coupe personne, ca
 # ecrit seulement dans Log ce qu'il FERAIT). Quand les logs sont bons, passe
@@ -43,7 +48,7 @@
 # liste des decisions (E/D/X) pour tous les clients, et ce routeur n'applique
 # qu'aux comptes qu'il possede. Plus jamais de timeout, quel que soit le nombre
 # de comptes.
-:local url ($base . "?serveur=" . $serveur . "&token=" . $token)
+:local url ($base . "?serveur=" . $serveur . "&token=" . $token . "&create=1")
 
 # 1) Telecharger la liste depuis APESPOT.
 # NB RouterOS v7 : ne PAS mettre "mode=https" (conflit avec l'URL https://).
@@ -73,32 +78,62 @@
 :local nbCoupe 0
 :local nbActive 0
 :local nbSuppr 0
+:local nbCree 0
 :local n ([:len $data])
 :for i from=0 to=($n - 1) do={
   :local ch [:pick $data $i ($i + 1)]
   :if (($ch = "\n") || ($ch = "\r")) do={
     :if (([:len $line] >= 3) && ([:pick $line 0 1] != "#")) do={
       :local action [:pick $line 0 1]
-      :local nom [:pick $line 2 [:len $line]]
-      :local sec [/ppp secret find name=$nom]
-      :if ([:len $sec] > 0) do={
-        :if ($action = "D") do={
-          :if ($appliquer) do={
-            /ppp secret disable $sec
-            :local act [/ppp active find name=$nom]
-            :if ([:len $act] > 0) do={ /ppp active remove $act }
-          } else={
-            :log info ("APESPOT PPPoE (TEST): couperait " . $nom)
+      # ---- C : CREER un compte (format "C nom|profil|motdepasse") ----
+      :if ($action = "C") do={
+        :local rest [:pick $line 2 [:len $line]]
+        :local a [:find $rest "|"]
+        :if ([:typeof $a] = "num") do={
+          :local cname [:pick $rest 0 $a]
+          :local reste2 [:pick $rest ($a + 1) [:len $rest]]
+          :local b [:find $reste2 "|"]
+          :if ([:typeof $b] = "num") do={
+            :local cprof [:pick $reste2 0 $b]
+            :local cpass [:pick $reste2 ($b + 1) [:len $reste2]]
+            # On ne cree QUE si le compte n'existe pas deja.
+            :if ([:len [/ppp secret find name=$cname]] = 0) do={
+              :if ($appliquer) do={
+                :do {
+                  /ppp secret add name=$cname password=$cpass profile=$cprof service=pppoe
+                } on-error={
+                  :log warning ("APESPOT PPPoE: creation echouee pour " . $cname . " (profil " . $cprof . " absent ?)")
+                }
+              } else={
+                :log info ("APESPOT PPPoE (TEST): creerait " . $cname . " profil=" . $cprof)
+              }
+              :set nbCree ($nbCree + 1)
+            }
           }
-          :set nbCoupe ($nbCoupe + 1)
         }
-        :if ($action = "E") do={
-          :if ($appliquer) do={
-            /ppp secret enable $sec
-          } else={
-            :log info ("APESPOT PPPoE (TEST): activerait " . $nom)
+      } else={
+        # ---- E / D : activer / couper un compte existant ----
+        :local nom [:pick $line 2 [:len $line]]
+        :local sec [/ppp secret find name=$nom]
+        :if ([:len $sec] > 0) do={
+          :if ($action = "D") do={
+            :if ($appliquer) do={
+              /ppp secret disable $sec
+              :local act [/ppp active find name=$nom]
+              :if ([:len $act] > 0) do={ /ppp active remove $act }
+            } else={
+              :log info ("APESPOT PPPoE (TEST): couperait " . $nom)
+            }
+            :set nbCoupe ($nbCoupe + 1)
           }
-          :set nbActive ($nbActive + 1)
+          :if ($action = "E") do={
+            :if ($appliquer) do={
+              /ppp secret enable $sec
+            } else={
+              :log info ("APESPOT PPPoE (TEST): activerait " . $nom)
+            }
+            :set nbActive ($nbActive + 1)
+          }
         }
       }
     }
@@ -190,4 +225,4 @@
 }
 
 # 5) Resume dans Log (les lignes "(TEST)" ci-dessus disent ce qui est simule).
-:log info ("APESPOT PPPoE " . $serveur . " ok. coupe=" . $nbCoupe . " actif=" . $nbActive . " suppr=" . $nbSuppr . " auj=" . $aujJours)
+:log info ("APESPOT PPPoE " . $serveur . " ok. cree=" . $nbCree . " coupe=" . $nbCoupe . " actif=" . $nbActive . " suppr=" . $nbSuppr . " auj=" . $aujJours)
