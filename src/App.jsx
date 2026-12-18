@@ -5647,18 +5647,30 @@ export default function AlerteClientWifi() {
   })();
   const dejaRelanceAujourdhui = (c) => c.relanceLe === jourRelanceStr;
 
+  // Vrai si AUCUN modèle WhatsApp officiel ne couvre ce client (donc rien ne
+  // partira). Seuls cas : date d'expiration manquante, ou J-3 (règle APESPOT :
+  // aucun message le J-3). Tous les autres cas ont un modèle (dont "à jour").
+  const relanceSansModele = (c) => {
+    if (!c.dateExp) return true;
+    const { jours } = computeStatus(c.dateExp);
+    return jours === 3;
+  };
+
   const openBulkNotify = () => {
     const atRisk = enrichedClients.filter((c) => c.statut === "EXPIRE" || c.statut === "ATTENTION");
     const withPhone = atRisk.filter((c) => normalizePhone(c.telephone));
     // On ne repropose PAS les clients déjà relancés aujourd'hui (par n'importe
-    // quel admin) : ainsi un autre admin ne voit que ceux qui restent à faire.
-    const aFaire = withPhone.filter((c) => !dejaRelanceAujourdhui(c));
-    const dejaFaits = withPhone.length - aFaire.length;
+    // quel admin), ni ceux sans modèle adapté (J-3), pour qui rien ne partirait.
+    const sansModele = withPhone.filter((c) => relanceSansModele(c)).length;
+    const aFaire = withPhone.filter((c) => !dejaRelanceAujourdhui(c) && !relanceSansModele(c));
+    const dejaFaits = withPhone.filter((c) => dejaRelanceAujourdhui(c) && !relanceSansModele(c)).length;
     if (atRisk.length === 0) { showToast("Aucun client à risque actuellement. 🎉"); return; }
     if (aFaire.length === 0) {
       showToast(dejaFaits > 0
         ? `Tous les clients à risque ont déjà été relancés aujourd'hui. ✓ (${dejaFaits})`
-        : "Aucun de ces clients n'a de numéro WhatsApp enregistré.");
+        : sansModele > 0
+          ? `Rien à envoyer : les clients restants sont à J-3 (pas de relance ce jour-là).`
+          : "Aucun de ces clients n'a de numéro WhatsApp enregistré.");
       return;
     }
     setBulkQueue(aFaire);
@@ -8894,7 +8906,7 @@ export default function AlerteClientWifi() {
               })()}
             </div>
             <div className="row-actions-list">
-              <button className="row-action-btn wa" onClick={() => { const c = rowActionsClient; setRowActionsClient(null); demanderEnvoiWhatsApp({ titre: "Envoyer la relance ?", nom: c.nom, telephone: c.telephone, message: buildWaMessage(c), contexte: "relance", onAfter: () => marquerRelance(c) }); }}>
+              <button className="row-action-btn wa" onClick={() => { const c = rowActionsClient; setRowActionsClient(null); if (relanceSansModele(c)) { showToast(!c.dateExp ? `Pas de relance pour « ${c.nom} » : date d'expiration manquante.` : `Pas de relance pour « ${c.nom} » : à J-3 aucun message n'est envoyé (règle APESPOT).`); return; } demanderEnvoiWhatsApp({ titre: "Envoyer la relance ?", nom: c.nom, telephone: c.telephone, message: buildWaMessage(c), contexte: "relance", onAfter: () => marquerRelance(c) }); }}>
                 <WhatsAppIcon />
                 Envoyer sur WhatsApp
               </button>

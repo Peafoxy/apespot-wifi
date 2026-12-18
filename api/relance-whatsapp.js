@@ -433,13 +433,14 @@ async function modeNotifAlertes(req, res) {
 // jours avant/après expiration. Réutilise les modèles de rappel déjà approuvés.
 function choisirRappelManuel(diff, nom, dateFr, code) {
   const n = nom || "client", c = code || "votre code", d = dateFr || "";
+  if (diff == null) return null;        // pas de date exploitable : rien à envoyer
+  if (diff === 3) return null;          // J-3 : aucun message (règle APESPOT)
   if (diff === 4) return { name: "rappel_abonnement_long", params: [n, d, c] };
-  // J-3 (diff === 3) : aucun message.
   if (diff === 2) return { name: "rappel_2jours", params: [n, c] };
   if (diff === 1) return { name: "rappel_veille", params: [n, c] };
   if (diff === 0) return { name: "rappel_jourj", params: [n, c] };
-  if (diff != null && diff < 0) return { name: "rappel_expire", params: [n, c] };
-  return null; // client loin de l'expiration : pas de rappel adapté
+  if (diff < 0) return { name: "rappel_expire", params: [n, c] };
+  return { name: "relance_a_jour", params: [n, d, c] }; // client à jour (diff >= 5)
 }
 
 // Mode cron : envoie les relances manuelles en file (wifi_outbox, contexte
