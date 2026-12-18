@@ -421,6 +421,50 @@ async function modeNotifAlertes(req, res) {
   res.status(200).json({ ok: true, mode: "notif-alertes", events: events.length, envoyes, echecs, marques: marks.length });
 }
 
+// Choisit le modèle de rappel pour une relance manuelle, selon le nombre de
+// jours avant/après expiration. Réutilise les modèles de rappel déjà approuvés.
+function choisirRappelManuel(diff, nom, dateFr, code) {
+  const n = nom || "client", c = code || "votre code", d = dateFr || "";
+  if (diff === 4) return { name: "rappel_abonnement_long", params: [n, d, c] };
+  if (diff === 2) return { name: "rappel_2jours", params: [n, c] };
+  if (diff === 1) return { name: "rappel_veille", params: [n, c] };
+  if (diff === 0) return { name: "rappel_jourj", params: [n, c] };
+  if (diff != null && diff < 0) return { name: "rappel_expire", params: [n, c] };
+  return null; // client loin de l'expiration : pas de rappel adapté
+}
+
+// Mode cron : envoie les relances manuelles en file (wifi_outbox, contexte
+// "relance") via les modèles de rappel. La date et le code sont lus dans le
+// message déjà rédigé par l'app.
+async function modeNotifRelance(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  const now = new Date();
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/wifi_outbox?statut=eq.en_attente&contexte=eq.relance&select=id,telephone,nom,message&order=created_at.asc&limit=20`,
+    { headers: sbHeaders() }
+  );
+  if (!r.ok) { const t = await r.text().catch(() => ""); res.status(500).json({ ok: false, error: `lecture ${r.status} ${t}` }); return; }
+  const rows = (await r.json().catch(() => [])) || [];
+  let envoyes = 0, ignores = 0, echecs = 0;
+  for (const m of rows) {
+    const tel = normalizePhone(m.telephone);
+    const msg = m.message || "";
+    const dateFr = (msg.match(/\d{2}\/\d{2}\/\d{4}/) || [""])[0];
+    const codeM = msg.match(/CODE\s*:\s*([^\s\n]+)/i);
+    const code = (codeM && codeM[1]) || "votre code";
+    let diff = null;
+    const dm = dateFr.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    if (dm) diff = Math.round((Date.UTC(+dm[3], +dm[2] - 1, +dm[1]) - today.getTime()) / 86400000);
+    const modele = choisirRappelManuel(diff, m.nom, dateFr, code);
+    if (!tel || !modele) { await marquerOutboxEnvoye(m.id); ignores++; continue; }
+    try { await envoyerModele(tel, modele); await marquerOutboxEnvoye(m.id); envoyes++; }
+    catch (e) { console.error("relance", m.id, e.message); echecs++; }
+    await sleep(400);
+  }
+  res.status(200).json({ ok: true, mode: "notif-relance", total: rows.length, envoyes, ignores, echecs });
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -695,6 +739,12 @@ export default async (req, res) => {
   // Mode alertes internes à l'équipe (cron) : ?notif=alertes
   if (req.query && req.query.notif === "alertes") {
     await modeNotifAlertes(req, res);
+    return;
+  }
+
+  // Mode relances manuelles en file (cron) : ?notif=relance
+  if (req.query && req.query.notif === "relance") {
+    await modeNotifRelance(req, res);
     return;
   }
 
