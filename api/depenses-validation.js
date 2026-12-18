@@ -160,7 +160,8 @@ export default async (req, res) => {
             const msg = decision === "valider"
               ? `✅ *APESPOT* — Votre dépense de ${fmtMontant(row.montant)} F (${conf.label}) a été *validée*. Merci.`
               : `❌ *APESPOT* — Votre dépense de ${fmtMontant(row.montant)} F (${conf.label}) a été *rejetée*.\nMotif : ${motif}`;
-            initiator = { telephone: tel, message: msg };
+            // Champs structurés pour l'envoi via modèle officiel (depense_validee / depense_rejetee).
+            initiator = { telephone: tel, message: msg, montant: fmtMontant(row.montant), type: conf.label, decision, motif: decision === "rejeter" ? motif : "" };
           }
         }
 
@@ -183,7 +184,13 @@ export default async (req, res) => {
     for (const [table, conf] of Object.entries(TYPES)) {
       const rows = await lire(`${table}?select=${conf.select}&approval_status=eq.pending&alertee_validation=is.false&order=created_at.asc`);
       for (const row of rows) {
-        events.push({ table, id: row.id, code: codeDe(row.id), message: messageAdmin(conf, row) });
+        const qui = conf.persNom ? (row[conf.persNom] || "?") : "—";
+        events.push({
+          table, id: row.id, code: codeDe(row.id), message: messageAdmin(conf, row),
+          // Modèle officiel + variables pour l'alerte à l'admin principal (alerte_depense).
+          modele: "alerte_depense",
+          params: [codeDe(row.id), conf.label, fmtMontant(row.montant), qui],
+        });
       }
     }
     res.status(200).json({ ok: true, adminTel: admin ? admin.tel : "", events });

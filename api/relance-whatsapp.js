@@ -50,6 +50,10 @@ const MODELE_ANNONCE = process.env.MODELE_ANNONCE || "annonce_reabo_admin";
 const MODELE_BONUS = process.env.MODELE_BONUS || "bonus_offert";
 // Modèle d'activation nouveau client ({{1}}=nom, {{2}}=offre, {{3}}=date).
 const MODELE_ACTIVATION = process.env.MODELE_ACTIVATION || "activation_abonnements";
+// Modèles dépenses : alerte à l'admin principal, et décision à l'initiateur.
+const MODELE_ALERTE_DEPENSE = process.env.MODELE_ALERTE_DEPENSE || "alerte_depense";
+const MODELE_DEPENSE_OK = process.env.MODELE_DEPENSE_OK || "depense_validee";
+const MODELE_DEPENSE_REJET = process.env.MODELE_DEPENSE_REJET || "depense_rejetee";
 // Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
 const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
@@ -496,6 +500,36 @@ async function modeNotifBienvenue(req, res) {
   res.status(200).json({ ok: true, mode: "notif-bienvenue", total: rows.length, envoyes, ignores, echecs });
 }
 
+// Mode cron : alerte l'admin principal des dépenses à valider (modèle
+// alerte_depense). Lit les événements auprès de /api/depenses-validation
+// (modele + params + adminTel), envoie, puis marque les traités.
+async function modeNotifDepenses(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  let events = [], adminTel = "";
+  try {
+    const gr = await fetch(`${APP_URL}/api/depenses-validation?cle=${encodeURIComponent(CLE_ROBOT || "")}`);
+    const gd = await gr.json().catch(() => ({}));
+    events = (gd && gd.events) || [];
+    adminTel = normalizePhone(gd && gd.adminTel);
+  } catch (e) { res.status(500).json({ ok: false, error: "lecture depenses " + e.message }); return; }
+
+  const marks = [];
+  let envoyes = 0, echecs = 0;
+  for (const ev of events) {
+    if (!ev || !ev.modele || !Array.isArray(ev.params)) { if (ev) marks.push({ table: ev.table, id: ev.id }); continue; }
+    if (!adminTel) { marks.push({ table: ev.table, id: ev.id }); continue; } // pas d'admin principal avec numéro
+    try { await envoyerModele(adminTel, { name: ev.modele, params: ev.params }); envoyes++; marks.push({ table: ev.table, id: ev.id }); }
+    catch (e) { console.error("depense", ev.table, e.message); echecs++; } // échec : pas de mark → nouvelle tentative
+    await sleep(300);
+  }
+  if (marks.length) {
+    await fetch(`${APP_URL}/api/depenses-validation?cle=${encodeURIComponent(CLE_ROBOT || "")}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "marquer", ids: marks }),
+    }).catch(() => {});
+  }
+  res.status(200).json({ ok: true, mode: "notif-depenses", events: events.length, envoyes, echecs, marques: marks.length });
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -641,8 +675,20 @@ async function traiterCommande(adminTel, texte) {
       else await envoyerTexte(adminTel, "Erreur lors de la décision. Réessaie.");
       return;
     }
-    const suffixe = (data.initiator && data.initiator.telephone)
-      ? "\n(La notification à l'initiateur suivra, une fois le modèle officiel en place.)" : "";
+    // Notifie l'initiateur de la dépense via le modèle officiel (best-effort).
+    let suffixe = "";
+    const ini = data.initiator;
+    if (ini && ini.telephone) {
+      try {
+        const telIni = normalizePhone(ini.telephone);
+        if (ini.decision === "rejeter") {
+          await envoyerModele(telIni, { name: MODELE_DEPENSE_REJET, params: [ini.montant || "", ini.type || "", ini.motif || "—"] });
+        } else {
+          await envoyerModele(telIni, { name: MODELE_DEPENSE_OK, params: [ini.montant || "", ini.type || ""] });
+        }
+        suffixe = "\nL'initiateur a été notifié.";
+      } catch (e) { console.error("notif initiateur", e.message); suffixe = "\n(Initiateur non notifié — modèle non approuvé ?)"; }
+    }
     await envoyerTexte(adminTel, (data.adminConfirm || "Fait.") + suffixe);
     return;
   }
@@ -782,6 +828,12 @@ export default async (req, res) => {
   // Mode activation nouveau client (cron) : ?notif=bienvenue
   if (req.query && req.query.notif === "bienvenue") {
     await modeNotifBienvenue(req, res);
+    return;
+  }
+
+  // Mode alertes dépenses à valider (cron) : ?notif=depenses
+  if (req.query && req.query.notif === "depenses") {
+    await modeNotifDepenses(req, res);
     return;
   }
 
