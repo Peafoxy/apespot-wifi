@@ -5027,24 +5027,19 @@ export default function AlerteClientWifi() {
     }
   };
 
+  // Aperçu identique au modèle officiel "activation_abonnements" réellement
+  // envoyé par WhatsApp (le code est inclus dans la phrase, pas étiqueté "CODE").
   const buildWelcomeMessage = (c) => {
-    const codeLine = c.accessCode ? `TON CODE : ${c.accessCode}` : "(demande ton code à APESPOT WI-FI)";
+    const code = c.accessCode || "(ton code sera communiqué par APESPOT WI-FI)";
     return [
-      `${greeting()} ${c.nom}`,
+      `Bonjour ${c.nom}`,
       ``,
-      `Bienvenue sur le réseau *APESPOT WI-FI* ! 🎉`,
-      `Ton offre : ${c.offre || "—"}`,
-      `Valable jusqu'au : *${fmtDate(c.dateExp)}*`,
+      `Votre abonnement WiFi APESPOT est activé.`,
+      `debit : ${c.offre || "—"}`,
+      `Valable jusqu'au : ${fmtDate(c.dateExp)}`,
       ``,
-      `Click sur : `,
-      ``,
-      `https://apespot-wifi.vercel.app`,
-      ``,
-      `Vas sur *client* `,
-      ``,
-      codeLine,
-      ``,
-      `Accède à ton espace pour payer ou soumettre une réclamation`,
+      `Vous pouvez gérer votre abonnement via https://apespot-wifi.vercel.app`,
+      `avec ${code} dans l'espace CLIENT`,
     ].join("\n");
   };
 
