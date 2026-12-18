@@ -48,6 +48,8 @@ const MODELE_RECU = process.env.MODELE_RECU || "recu_reabonnement";
 const MODELE_ANNONCE = process.env.MODELE_ANNONCE || "annonce_reabo_admin";
 // Modèle de prolongation/bonus ({{1}}=nom, {{2}}=durée du bonus, {{3}}=date).
 const MODELE_BONUS = process.env.MODELE_BONUS || "bonus_offert";
+// Modèle d'activation nouveau client ({{1}}=nom, {{2}}=offre, {{3}}=date).
+const MODELE_ACTIVATION = process.env.MODELE_ACTIVATION || "activation_abonnements";
 // Base de l'app, pour les appels internes aux autres endpoints (reactiver, etc.).
 const APP_URL = (process.env.APP_URL || "https://apespot-wifi.vercel.app").replace(/\/+$/, "");
 
@@ -465,6 +467,35 @@ async function modeNotifRelance(req, res) {
   res.status(200).json({ ok: true, mode: "notif-relance", total: rows.length, envoyes, ignores, echecs });
 }
 
+// Mode cron : envoie le message d'activation aux nouveaux clients (wifi_outbox,
+// contexte "bienvenue") via le modèle activation_abonnements. L'offre et la date
+// sont lues dans le message déjà rédigé par l'app.
+async function modeNotifBienvenue(req, res) {
+  if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante." }); return; }
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/wifi_outbox?statut=eq.en_attente&contexte=eq.bienvenue&select=id,telephone,nom,message&order=created_at.asc&limit=20`,
+    { headers: sbHeaders() }
+  );
+  if (!r.ok) { const t = await r.text().catch(() => ""); res.status(500).json({ ok: false, error: `lecture ${r.status} ${t}` }); return; }
+  const rows = (await r.json().catch(() => [])) || [];
+  let envoyes = 0, ignores = 0, echecs = 0;
+  for (const m of rows) {
+    const tel = normalizePhone(m.telephone);
+    const msg = m.message || "";
+    const offreM = msg.match(/offre\s*:\s*([^\n*]+)/i);
+    const offre = (offreM && offreM[1].trim()) || "—";
+    const dateFr = (msg.match(/\d{2}\/\d{2}\/\d{4}/) || ["—"])[0];
+    if (!tel) { await marquerOutboxEnvoye(m.id); ignores++; continue; }
+    try {
+      await envoyerModele(tel, { name: MODELE_ACTIVATION, params: [m.nom || "client", offre, dateFr] });
+      await marquerOutboxEnvoye(m.id);
+      envoyes++;
+    } catch (e) { console.error("bienvenue", m.id, e.message); echecs++; }
+    await sleep(400);
+  }
+  res.status(200).json({ ok: true, mode: "notif-bienvenue", total: rows.length, envoyes, ignores, echecs });
+}
+
 // Appels internes aux endpoints existants (mêmes contrats que pour le robot).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -745,6 +776,12 @@ export default async (req, res) => {
   // Mode relances manuelles en file (cron) : ?notif=relance
   if (req.query && req.query.notif === "relance") {
     await modeNotifRelance(req, res);
+    return;
+  }
+
+  // Mode activation nouveau client (cron) : ?notif=bienvenue
+  if (req.query && req.query.notif === "bienvenue") {
+    await modeNotifBienvenue(req, res);
     return;
   }
 
