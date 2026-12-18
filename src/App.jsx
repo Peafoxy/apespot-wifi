@@ -7147,9 +7147,11 @@ export default function AlerteClientWifi() {
                         {c.statut === "ATTENTION" && (
                           <>
                             <span className="dot">·</span>
-                            {dejaRelanceAujourdhui(c)
-                              ? <span style={{ color: "#25D366", fontWeight: 700 }}>✓ relancé</span>
-                              : <span style={{ color: "#e8a33d", fontWeight: 700 }}>⏳ à relancer</span>}
+                            {c.jours === 3
+                              ? <span style={{ color: "#8a94a6", fontWeight: 700 }}>pas de relance</span>
+                              : dejaRelanceAujourdhui(c)
+                                ? <span style={{ color: "#25D366", fontWeight: 700 }}>✓ relancé</span>
+                                : <span style={{ color: "#e8a33d", fontWeight: 700 }}>⏳ à relancer</span>}
                           </>
                         )}
                       </div>
