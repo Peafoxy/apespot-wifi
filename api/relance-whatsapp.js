@@ -120,7 +120,7 @@ function choisirModele(c, diff) {
   const code = (c.access_code || "votre code").trim();
   const date = fmtDateFr(c.date_exp);
   if (diff === 4) return { name: "rappel_abonnement_long", params: [nom, date, code] };
-  if (diff === 3) return { name: "rappel_3jours", params: [nom, code] };
+  // J-3 (diff === 3) : aucun message envoyé au client.
   if (diff === 2) return { name: "rappel_2jours", params: [nom, code] };
   if (diff === 1) return { name: "rappel_veille", params: [nom, code] };
   if (diff === 0) return { name: "rappel_jourj", params: [nom, code] };
@@ -433,7 +433,7 @@ async function modeNotifAlertes(req, res) {
 function choisirRappelManuel(diff, nom, dateFr, code) {
   const n = nom || "client", c = code || "votre code", d = dateFr || "";
   if (diff === 4) return { name: "rappel_abonnement_long", params: [n, d, c] };
-  if (diff === 3) return { name: "rappel_3jours", params: [n, c] };
+  // J-3 (diff === 3) : aucun message.
   if (diff === 2) return { name: "rappel_2jours", params: [n, c] };
   if (diff === 1) return { name: "rappel_veille", params: [n, c] };
   if (diff === 0) return { name: "rappel_jourj", params: [n, c] };
