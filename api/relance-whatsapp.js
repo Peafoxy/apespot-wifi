@@ -471,7 +471,7 @@ async function modeNotifRelance(req, res) {
       if (cr && cr.ok) { const a = await cr.json().catch(() => []); cli = a && a[0]; }
     }
     const dateFr = (cli && cli.date_exp ? fmtDateFr(cli.date_exp) : null) || (msg.match(/\d{2}\/\d{2}\/\d{4}/) || [""])[0];
-    const codeMsg = (msg.match(/CODE\s*:\s*([^\s\n]+)/i) || msg.match(/avec\s+\*?([A-Za-z0-9]{5,})\*?\s+dans/i) || [])[1];
+    const codeMsg = (msg.match(/CODE\s*:\s*([^\s\n*]+)/i) || msg.match(/\b(\d{4}[A-Za-z]{2}[A-Za-z0-9]*)\b/) || [])[1];
     const code = (cli && cli.access_code) || codeMsg || "votre code";
     let diff = null;
     const dm = (dateFr || "").match(/(\d{2})\/(\d{2})\/(\d{4})/);

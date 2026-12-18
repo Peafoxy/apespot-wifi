@@ -1084,56 +1084,72 @@ function messageErreurGeoloc(err) {
   return "Impossible de récupérer ta position. Vérifie que la localisation est activée.";
 }
 
+// Aperçu de relance : reproduit À L'IDENTIQUE le modèle officiel réellement
+// envoyé (selon le nombre de jours avant/après expiration). Le vrai envoi se
+// fait côté serveur via ces mêmes modèles validés par Meta.
 function buildWaMessage(c) {
-  const { jours, statut } = computeStatus(c.dateExp);
+  const { jours } = computeStatus(c.dateExp);
   const dateTxt = fmtDate(c.dateExp);
+  const nom = c.nom;
+  const code = c.accessCode || "(demande ton code à APESPOT WI-FI)";
 
-  // Client à jour : aperçu identique au modèle officiel "relance_a_jour".
-  if (statut === "OK") {
-    const code = c.accessCode || "(demande ton code à APESPOT WI-FI)";
+  if (jours < 0) {
+    // rappel_expire
     return [
-      `Bonjour ${c.nom}`,
-      ``,
-      `Votre abonnement WiFi APESPOT est à jour jusqu'au ${dateTxt}.`,
-      `Merci de votre confiance !`,
-      ``,
-      `Gérez votre abonnement via https://apespot-wifi.vercel.app avec ${code} dans l'espace CLIENT`,
+      `Bonjour ${nom},`,
+      `Votre abonnement APESPOT WiFi a expiré.`,
+      `Renouvelez avec ${code} via votre espace client pour retrouver votre connexion`,
     ].join("\n");
   }
-
-  let statusLines;
-  if (statut === "EXPIRE") {
-    statusLines = `Votre abonnement WiFi APESPOT a *expiré le ${dateTxt}*\nMerci de renouveler pour rétablir votre connexion.`;
-  } else if (statut === "ATTENTION") {
-    statusLines = jours === 0
-      ? `Votre abonnement WiFi APESPOT *expire aujourd'hui* (${dateTxt})\nMerci de renouveler rapidement pour éviter une coupure.`
-      : `Votre abonnement WiFi APESPOT expire le *${dateTxt}* (dans ${jours} jour${jours > 1 ? "s" : ""})\nMerci de prévoir le renouvellement.`;
-  } else if (statut === "OK") {
-    statusLines = `Votre abonnement WiFi APESPOT est à jour jusqu'au *${dateTxt}*\nMerci de votre confiance !`;
-  } else {
-    statusLines = `Ceci est un message de APESPOT WI-FI concernant votre abonnement WiFi.`;
+  if (jours === 0) {
+    // rappel_jourj
+    return [
+      `Bonjour ${nom},`,
+      `Votre abonnement APESPOT WiFi expire aujourd'hui.`,
+      `Renouvelez vite avec ${code} via votre espace client pour éviter la coupure`,
+    ].join("\n");
   }
-
-  const closing = statut === "OK"
-    ? "Accède à ton espace Pour discuter avec nous, payer ou faire une réclamation"
-    : "Accède à ton espace pour payer ou soumettre une réclamation";
-
-  const codeLine = c.accessCode ? `TON CODE : ${c.accessCode}` : "(demande ton code à APESPOT WI-FI)";
-
+  if (jours === 1) {
+    // rappel_veille
+    return [
+      `Bonjour ${nom},`,
+      `Votre abonnement APESPOT WiFi expire demain.`,
+      `Pensez à RENOUVELLER avec ${code} via votre espace client`,
+    ].join("\n");
+  }
+  if (jours === 2) {
+    // rappel_2jours
+    return [
+      `Bonjour ${nom},`,
+      `Plus que 2 jours avant l'expiration de votre abonnement APESPOT WiFi.`,
+      `Pensez à RENOUVELLER avec ${code} via votre espace client`,
+    ].join("\n");
+  }
+  if (jours === 3) {
+    // J-3 : aucun rappel officiel (règle APESPOT). Aperçu informatif seulement.
+    return `À J-3, aucun rappel WhatsApp n'est envoyé (règle APESPOT).`;
+  }
+  if (jours === 4) {
+    // rappel_abonnement_long
+    return [
+      `Bonjour ${nom},`,
+      ``,
+      `Votre abonnement WiFi APESPOT expire le ${dateTxt} (dans 4 jours).`,
+      `Merci de penser au renouvellement pour éviter une coupure.`,
+      ``,
+      `Renouvelle via ${code}`,
+      ``,
+      `Merci pour la fidelité`,
+    ].join("\n");
+  }
+  // jours >= 5 : client à jour — relance_a_jour
   return [
-    `${greeting()} ${c.nom}`,
+    `Bonjour ${nom}`,
     ``,
-    statusLines,
+    `Votre abonnement WiFi APESPOT est à jour jusqu'au ${dateTxt}.`,
+    `Merci de votre confiance !`,
     ``,
-    `Click sur : `,
-    ``,
-    `https://apespot-wifi.vercel.app`,
-    ``,
-    `Vas sur *client* `,
-    ``,
-    codeLine,
-    ``,
-    closing,
+    `Gérez votre abonnement via https://apespot-wifi.vercel.app avec ${code} dans l'espace CLIENT`,
   ].join("\n");
 }
 
