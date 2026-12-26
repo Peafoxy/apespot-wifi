@@ -1486,13 +1486,13 @@ async function updatePerdiemRow(id, p) {
 }
 
 // ---- Autres dépenses ----
-const rowToOtherExpense = (r) => ({ id: r.id, description: r.description, montant: r.montant, approvalStatus: r.approval_status || "approved", decidedBy: r.decided_by || null, decidedAt: r.decided_at || null, rejetMotif: r.rejet_motif || null, createdAt: r.created_at });
+const rowToOtherExpense = (r) => ({ id: r.id, description: r.description, montant: r.montant, approvalStatus: r.approval_status || "approved", decidedBy: r.decided_by || null, decidedAt: r.decided_at || null, rejetMotif: r.rejet_motif || null, createdAt: r.created_at, createdById: r.created_by_id || null, createdByNom: r.created_by_nom || null });
 async function fetchOtherExpenses() {
   const data = await sbFetch("wifi_other_expenses?select=*&order=created_at.desc");
   return (data || []).map(rowToOtherExpense);
 }
 async function insertOtherExpenseRow(e) {
-  const data = await sbFetch("wifi_other_expenses", { method: "POST", body: JSON.stringify({ description: e.description, montant: e.montant, approval_status: e.approvalStatus || "approved" }) });
+  const data = await sbFetch("wifi_other_expenses", { method: "POST", body: JSON.stringify({ description: e.description, montant: e.montant, approval_status: e.approvalStatus || "approved", created_by_id: e.createdById || null, created_by_nom: e.createdByNom || null }) });
   return rowToOtherExpense(data[0]);
 }
 async function updateOtherExpenseRow(id, e) {
@@ -6326,7 +6326,7 @@ export default function AlerteClientWifi() {
       return;
     }
     setBusyOtherExpense(true);
-    const payload = { description: description.trim(), montant: Number(montant), approvalStatus: isPrincipalAdmin ? "approved" : "pending" };
+    const payload = { description: description.trim(), montant: Number(montant), approvalStatus: isPrincipalAdmin ? "approved" : "pending", createdById: authUser?.id || null, createdByNom: authUser?.nom || null };
     try {
       const created = SUPABASE_CONFIGURED
         ? await insertOtherExpenseRow(payload)
@@ -6339,6 +6339,38 @@ export default function AlerteClientWifi() {
     } finally {
       setBusyOtherExpense(false);
     }
+  };
+
+  // Prévient par WhatsApp la personne qui a initié une dépense, une fois celle-ci
+  // validée ou rejetée par l'admin principal. Best-effort : si on n'a ni
+  // identifiant ni numéro, on le signale discrètement sans bloquer.
+  //   - fuel    : le technicien (technicienId / technicienNom)
+  //   - perdiem : la personne   (personneId / personneNom)
+  //   - other   : le créateur   (createdById / createdByNom)
+  const notifierInitiateurDepense = async (type, item, decision, motif) => {
+    const initId =
+      type === "fuel" ? item.technicienId : type === "perdiem" ? item.personneId : item.createdById;
+    const initNom =
+      type === "fuel" ? item.technicienNom : type === "perdiem" ? item.personneNom : item.createdByNom;
+    if (!initId && !initNom) return; // aucune personne rattachée (ancienne dépense) → rien à faire
+    // Retrouve la fiche de l'initiateur : par identifiant, sinon par nom exact.
+    const fiche =
+      (initId && users.find((u) => u.id === initId)) ||
+      (initNom && users.find((u) => (u.nom || "").trim().toLowerCase() === initNom.trim().toLowerCase())) ||
+      null;
+    // Inutile de se notifier soi-même (l'admin principal valide sa propre dépense).
+    if (fiche && authUser && fiche.id === authUser.id) return;
+    const tel = normalizePhone(fiche?.telephone || "");
+    if (!tel) {
+      showToast(`${initNom || "L'initiateur"} n'a pas de numéro enregistré — non notifié.`);
+      return;
+    }
+    const label = type === "fuel" ? " (Carburant)" : type === "perdiem" ? " (Perdiem)" : "";
+    const message =
+      decision === "approved"
+        ? `✅ *APESPOT* — Votre dépense de ${fmtFCFA(item.montant)}${label} a été *validée*. Merci.`
+        : `❌ *APESPOT* — Votre dépense de ${fmtFCFA(item.montant)}${label} a été *rejetée*.\nMotif : ${motif}`;
+    await envoyerViaRobot({ telephone: tel, nom: initNom || fiche?.nom || null, message, contexte: "validation_depense" });
   };
 
   // ---------- Validation des dépenses par l'admin principal ----------
@@ -6358,6 +6390,9 @@ export default function AlerteClientWifi() {
       else setOtherExpenses(apply);
       logActivity(decision === "approved" ? "approve_expense" : "reject_expense", `Dépense ${type} ${decision === "approved" ? "validée" : `rejetée (motif : ${motifFinal})`} — ${fmtFCFA(item.montant)}`);
       showToast(decision === "approved" ? "Dépense validée." : "Dépense rejetée (non déduite de la caisse).");
+      // Prévient l'initiateur de la dépense par WhatsApp (best-effort : ne bloque
+      // jamais la validation elle-même).
+      notifierInitiateurDepense(type, item, decision, motifFinal).catch(() => {});
     } catch (e) {
       console.error(e);
       showToast("Erreur de validation.");
