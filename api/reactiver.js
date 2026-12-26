@@ -1,7 +1,7 @@
 // api/reactiver.js
-// Réactivation d'un client pilotée par WhatsApp (via le robot). Un administrateur
-// envoie « REACTIVER <nom ou code> <montant> » au robot, confirme par OUI, et le
-// robot appelle ce point serveur qui :
+// Réactivation d'un client pilotée par WhatsApp. Un administrateur envoie
+// « REACTIVER <nom ou code> <montant> » au numéro WhatsApp officiel, confirme
+// par OUI, et le webhook YCloud appelle ce point serveur qui :
 //   - retrouve le client,
 //   - prolonge l'abonnement d'1 mois (même règle que l'app),
 //   - enregistre le paiement dans la caisse (montant, mode),
@@ -223,9 +223,9 @@ async function genererRecuBase64(payment) {
 // Pour chaque réactivation arrivée à échéance (statut en_attente,
 // date_prevue <= aujourd'hui) : prolonge l'abonnement (+1 mois), enregistre le
 // paiement dans la caisse (daté du jour J), dépose le message de confirmation
-// dans la file d'envoi (le robot l'enverra au client), trace l'action et marque
+// dans la file d'envoi (envoyé au client via YCloud), trace l'action et marque
 // la réactivation comme faite. Tout se passe côté serveur : la réactivation a
-// lieu même si le PC/robot est éteint le jour J.
+// lieu automatiquement le jour J.
 //   (Regroupé ici plutôt que dans un fichier dédié pour rester sous la limite
 //    de 12 fonctions serverless du plan Hobby de Vercel.)
 async function traiterProgrammees(res, today) {
@@ -294,7 +294,7 @@ async function traiterProgrammees(res, today) {
           body: JSON.stringify({ status: "accepted" }),
         }).catch(() => {});
 
-        // 4) Message de confirmation dans la file d'envoi (le robot l'enverra),
+        // 4) Message de confirmation dans la file d'envoi (envoyé via YCloud),
         //    avec le reçu PDF en pièce jointe (comme une réactivation WhatsApp).
         const tel = normalizePhone(c.telephone);
         if (tel) {
@@ -389,8 +389,8 @@ export default async (req, res) => {
       const newExp = nouvelleEcheance(c.date_exp, today);
 
       // 1) Enregistre le paiement (compte dans la caisse ; verse=false par défaut).
-      //    equipe_alertee=true : le robot diffuse le message à l'équipe tout de
-      //    suite (recipients ci-dessous), donc alertes-equipe.js ne le reprend pas.
+      //    equipe_alertee=true : le message à l'équipe est diffusé tout de suite
+      //    (recipients ci-dessous), donc alertes-equipe.js ne le reprend pas.
       const adminNum = normalizePhone(adminTel);
       const adminNom = admin.nom || "Admin (WhatsApp)";
       const noteReact = `Réactivation via WhatsApp par ${adminNom}`;
@@ -511,7 +511,7 @@ export default async (req, res) => {
         newExpiration: nouvelleEcheance(c.date_exp, today),
         newExpirationFr: fmtDateFr(nouvelleEcheance(c.date_exp, today)),
         aNumero: !!normalizePhone(c.telephone),
-        // Garde-fou : indique au robot si ce client vient d'être réabonné.
+        // Garde-fou : indique si ce client vient d'être réabonné.
         garde: calcGarde(c.renewed_at, c.renewed_by, !!adminGet.is_principal),
       });
     }
