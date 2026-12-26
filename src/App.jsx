@@ -6365,12 +6365,31 @@ export default function AlerteClientWifi() {
       showToast(`${initNom || "L'initiateur"} n'a pas de numéro enregistré — non notifié.`);
       return;
     }
-    const label = type === "fuel" ? " (Carburant)" : type === "perdiem" ? " (Perdiem)" : "";
-    const message =
-      decision === "approved"
-        ? `✅ *APESPOT* — Votre dépense de ${fmtFCFA(item.montant)}${label} a été *validée*. Merci.`
-        : `❌ *APESPOT* — Votre dépense de ${fmtFCFA(item.montant)}${label} a été *rejetée*.\nMotif : ${motif}`;
-    await envoyerViaRobot({ telephone: tel, nom: initNom || fiche?.nom || null, message, contexte: "validation_depense" });
+    // Libellé du type, identique à celui du modèle officiel côté serveur.
+    const typeLabel = type === "fuel" ? "Carburant" : type === "perdiem" ? "Perdiem" : "Autre dépense";
+    if (!SUPABASE_CONFIGURED) return;
+    // Envoi via le modèle WhatsApp officiel (depense_validee / depense_rejetee),
+    // côté serveur : seul canal fiable hors de la fenêtre de 24 h. Best-effort.
+    try {
+      const res = await fetch("/api/send-daily-reminder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({
+          action: "notif_depense",
+          telephone: tel,
+          montant: item.montant,
+          type: typeLabel,
+          decision,
+          motif: decision === "rejected" ? (motif || "") : "",
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        console.error("Notif dépense (initiateur) :", d.error || res.status);
+      }
+    } catch (e) {
+      console.error("Notif dépense (initiateur) :", e);
+    }
   };
 
   // ---------- Validation des dépenses par l'admin principal ----------

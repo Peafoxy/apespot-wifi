@@ -19,7 +19,67 @@ const SB_HEADERS = SUPABASE_KEY && SUPABASE_KEY.startsWith("eyJ")
   ? { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` }
   : { apikey: SUPABASE_KEY };
 
+// --- WhatsApp officiel (YCloud) : notification de décision de dépense à
+// l'initiateur, via un modèle Meta approuvé. Seul canal fiable hors de la
+// fenêtre de 24 h (le texte libre y est refusé). Mêmes modèles que le webhook
+// VALIDER/REJETER, pour que l'app et WhatsApp notifient de façon identique.
+const YCLOUD_API_KEY = process.env.YCLOUD_APESPOT_API_KEY;
+const NUMERO_APESPOT = (process.env.WHATSAPP_NUMERO_APESPOT || "22892285325").replace(/[^\d]/g, "");
+const MODELE_DEPENSE_OK = process.env.MODELE_DEPENSE_OK || "depense_validee";
+const MODELE_DEPENSE_REJET = process.env.MODELE_DEPENSE_REJET || "depense_rejetee";
+
+function fmtMontantSrv(n) {
+  const v = Number(n);
+  if (!isFinite(v)) return String(n ?? "");
+  return v.toLocaleString("fr-FR");
+}
+
+async function envoyerModeleWa(to, name, params) {
+  const corps = {
+    from: NUMERO_APESPOT,
+    to,
+    type: "template",
+    template: {
+      name,
+      language: { code: "fr" },
+      components: [
+        { type: "body", parameters: params.map((t) => ({ type: "text", text: String(t) })) },
+      ],
+    },
+  };
+  const r = await fetch("https://api.ycloud.com/v2/whatsapp/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-Key": YCLOUD_API_KEY },
+    body: JSON.stringify(corps),
+  });
+  const txt = await r.text().catch(() => "");
+  if (!r.ok) throw new Error(`YCloud ${r.status} ${txt}`.slice(0, 300));
+  return txt;
+}
+
 export default async (req, res) => {
+  // Notification de décision de dépense à l'initiateur, via le modèle officiel.
+  // Authentifiée par session (app) et indépendante des clés VAPID/push.
+  if (req.method === "POST" && req.body && req.body.action === "notif_depense") {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ ok: false, error: "Non autorisé." }); return; }
+    if (!YCLOUD_API_KEY) { res.status(500).json({ ok: false, error: "YCLOUD_APESPOT_API_KEY manquante sur Vercel." }); return; }
+    const tel = String(req.body.telephone || "").replace(/[^\d]/g, "");
+    if (!tel) { res.status(400).json({ ok: false, error: "Numéro manquant." }); return; }
+    const montant = fmtMontantSrv(req.body.montant);
+    const typeLabel = String(req.body.type || "").slice(0, 40);
+    const rejet = req.body.decision === "rejected" || req.body.decision === "rejeter";
+    const motif = (String(req.body.motif || "").slice(0, 300) || "—");
+    try {
+      if (rejet) await envoyerModeleWa(tel, MODELE_DEPENSE_REJET, [montant, typeLabel, motif]);
+      else await envoyerModeleWa(tel, MODELE_DEPENSE_OK, [montant, typeLabel]);
+      res.status(200).json({ ok: true, sent: 1 });
+    } catch (e) {
+      res.status(502).json({ ok: false, error: String(e.message || e) });
+    }
+    return;
+  }
+
   if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY || !SUPABASE_URL || !SUPABASE_KEY) {
     res.status(500).json({ ok: false, error: "Variables d'environnement manquantes sur Vercel." });
     return;
