@@ -24,7 +24,7 @@ const CLE_CRON = process.env.RELANCE_CRON_SECRET;
 const TYPES = {
   wifi_fuel_expenses: { label: "Carburant", select: "id,montant,technicien_nom,technicien_id,client_nom,approval_status,alertee_validation", persNom: "technicien_nom", persId: "technicien_id", noteField: "client_nom", notePrefix: "Client" },
   wifi_perdiem:       { label: "Perdiem",   select: "id,montant,personne_nom,personne_id,note,approval_status,alertee_validation", persNom: "personne_nom", persId: "personne_id", noteField: "note", notePrefix: "Note" },
-  wifi_other_expenses:{ label: "Autre dépense", select: "id,montant,description,approval_status,alertee_validation", persNom: null, persId: null, noteField: "description", notePrefix: "Détail" },
+  wifi_other_expenses:{ label: "Autre dépense", select: "id,montant,description,created_by_nom,created_by_id,approval_status,alertee_validation", persNom: "created_by_nom", persId: "created_by_id", noteField: "description", notePrefix: "Détail" },
 };
 
 function normalizePhone(raw) {
