@@ -1,5 +1,5 @@
 // api/depenses-validation.js
-// Validation des dépenses par WhatsApp (via le robot).
+// Validation des dépenses par WhatsApp (via l'API officielle YCloud).
 //
 //   GET  ?cle=SECRET
 //        -> { ok, adminTel, events:[{table,id,code,message}] }  (dépenses en

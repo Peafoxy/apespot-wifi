@@ -1,8 +1,8 @@
 // api/alertes-equipe.js
-// Alertes WhatsApp à l'ÉQUIPE : fournit au robot (sur l'ordinateur toujours
-// allumé) la liste des nouveaux événements clients à signaler — nouveau
-// paiement, demande de ticket, réclamation — avec, pour chacun, le message
-// déjà rédigé et les numéros WhatsApp des membres de l'équipe concernés.
+// Alertes WhatsApp à l'ÉQUIPE : fournit au planificateur d'envoi (cron) la
+// liste des nouveaux événements clients à signaler — nouveau paiement, demande
+// de ticket, réclamation — avec, pour chacun, le message déjà rédigé et les
+// numéros WhatsApp des membres de l'équipe concernés. L'envoi part via YCloud.
 //
 //   GET  ?cle=SECRET                 -> { ok, events:[{table,id,recipients,message}] }
 //   POST ?cle=SECRET {marks:[{table,id}]} -> marque ces événements comme déjà alertés
@@ -14,7 +14,7 @@
 // Un membre dont la fiche n'a pas de numéro WhatsApp ne reçoit rien.
 //
 // Les numéros sont lus sur les fiches utilisateurs (wifi_users.telephone), gérés
-// depuis l'onglet Utilisateurs de l'app. Le robot n'a donc aucune liste à tenir.
+// depuis l'onglet Utilisateurs de l'app. Aucune liste à tenir ailleurs.
 
 import { SUPABASE_URL, sbHeaders, envError } from "./_lib.js";
 
@@ -144,7 +144,7 @@ export default async (req, res) => {
 
     // Réabonnements faits depuis la fiche : on annonce à tous les admins SAUF
     // l'auteur (encaisse_par). Les réabonnements WhatsApp sont déjà annoncés par
-    // le robot au moment de l'opération (equipe_alertee=true) : ils ne passent pas ici.
+    // au moment de l'opération (equipe_alertee=true) : ils ne passent pas ici.
     for (const r of reabonnements) {
       const auteur = (r.encaisse_par || "").trim();
       const recipients = uniq(adminsNommes.filter((a) => a.nom !== auteur).map((a) => a.tel));
