@@ -8,6 +8,8 @@
 //        &dry=1   : simulation (n'envoie rien, montre qui recevrait quoi)
 //        &id=<id> : limite à un seul client (test ; ignore l'anti-doublon)
 //   ?cle=SECRET&notif=bonus|recu|alertes|relance|bienvenue|depenses -> files/alertes
+//   ?cle=SECRET&notif=tout  -> enchaîne TOUS les traitements ci-dessus en UN appel
+//        (cron unique toutes les 2 min au lieu de 6 crons séparés : ~6x moins de CPU)
 //   ?cle=SECRET&webhook=1   -> commandes entrantes YCloud (VALIDER/REJETER/REACTIVER/OUI)
 //
 //   Calendrier des rappels (diff = date_exp − aujourd'hui, en jours) :
@@ -519,6 +521,45 @@ async function modeNotifDepenses(req, res) {
   res.status(200).json({ ok: true, mode: "notif-depenses", events: events.length, envoyes, echecs, marques: marks.length });
 }
 
+// Mode cron CONSOLIDÉ : enchaîne TOUS les traitements de notification en UN
+// seul appel. Remplace les 6 crons séparés (bonus/recu/alertes/relance/
+// bienvenue/depenses) qui sondaient chacun la base toutes les 2–3 min : un
+// seul cron toutes les 2 min appelle ?notif=tout, divisant par ~6 le nombre
+// d'invocations serveur (donc le CPU), sans ralentir les notifications.
+// Chaque sous-traitement est RÉUTILISÉ TEL QUEL : on capture sa réponse via un
+// faux `res` au lieu de l'envoyer, puis on renvoie un résumé global. Une erreur
+// sur un type n'empêche pas les autres de s'exécuter.
+async function modeNotifTout(req, res) {
+  const etapes = [
+    ["bonus", modeNotifBonus],
+    ["recu", modeNotifRecu],
+    ["alertes", modeNotifAlertes],
+    ["relance", modeNotifRelance],
+    ["bienvenue", modeNotifBienvenue],
+    ["depenses", modeNotifDepenses],
+  ];
+  const resultats = {};
+  for (const [nom, fn] of etapes) {
+    let capture = null;
+    // Faux `res` : capture status/json/send au lieu d'écrire la vraie réponse.
+    const stub = {
+      _code: 200,
+      status(code) { this._code = code; return this; },
+      json(obj) { capture = { code: this._code, body: obj }; return this; },
+      setHeader() {},
+      send(obj) { capture = { code: this._code, body: obj }; return this; },
+    };
+    try {
+      await fn(req, stub);
+      resultats[nom] = capture ? capture.body : { ok: false, error: "pas de réponse" };
+    } catch (e) {
+      console.error("notif-tout", nom, e && e.message);
+      resultats[nom] = { ok: false, error: (e && e.message) || "exception" };
+    }
+  }
+  res.status(200).json({ ok: true, mode: "notif-tout", resultats });
+}
+
 // Appels internes aux autres endpoints (mêmes contrats qu'auparavant).
 async function appReactiverGET(q, adminTel) {
   const url = `${APP_URL}/api/reactiver?cle=${encodeURIComponent(CLE_ROBOT || "")}&q=${encodeURIComponent(q)}&admin_tel=${encodeURIComponent(adminTel)}`;
@@ -787,6 +828,13 @@ export default async (req, res) => {
   if (req.query && (req.query.webhook === "1" || req.query.webhook === "true")) {
     try { await traiterWebhook(req); } catch (e) { console.error("webhook", e && e.message); }
     res.status(200).json({ ok: true });
+    return;
+  }
+
+  // Mode CONSOLIDÉ (cron unique) : ?notif=tout → enchaîne tous les traitements
+  // en une seule invocation (remplace les 6 crons notif=… séparés).
+  if (req.query && (req.query.notif === "tout" || req.query.notif === "all")) {
+    await modeNotifTout(req, res);
     return;
   }
 
